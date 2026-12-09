@@ -1,13 +1,16 @@
 import { createHmac } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createFastrrSandboxClient } from './fastrr-checkout-client.js';
+import { createFastrrCheckoutClient } from './fastrr-checkout-client.js';
 
-const { post } = vi.hoisted(() => ({ post: vi.fn() }));
+const { create, post } = vi.hoisted(() => {
+  const post = vi.fn();
+  return { create: vi.fn(() => ({ post })), post };
+});
 vi.mock('axios', () => ({
-  default: { create: () => ({ post }), isAxiosError: () => false }
+  default: { create, isAxiosError: () => false }
 }));
 
-const client = createFastrrSandboxClient({ apiKey: 'test-key', apiSecret: 'test-secret' });
+const client = createFastrrCheckoutClient({ apiKey: 'test-key', apiSecret: 'test-secret' });
 const input = {
   items: [{ variantId: 12345678901234, quantity: 2 }],
   merchantReference: 'checkout-instance-1',
@@ -17,12 +20,16 @@ const input = {
 
 beforeEach(() => post.mockReset());
 
-describe('Fastrr sandbox client', () => {
+describe('Fastrr checkout client', () => {
   it('signs the exact transmitted body and sends a numeric catalog ID as a string in the checkout request', async () => {
     const result = { token: 'test-token', expires_at: '2026-12-09T12:00:00Z', data: { order_id: 'test-order' } };
     post.mockResolvedValue({ data: { ok: true, result } });
 
     await expect(client.createSession(input)).resolves.toEqual(result);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      baseURL: 'https://checkout-api.shiprocket.com',
+      maxRedirects: 0
+    }));
     const [path, body, config] = post.mock.calls[0]!;
     expect(path).toBe('/api/v1/access-token/checkout');
     expect(config.headers).toMatchObject({

@@ -3,7 +3,7 @@ import axios from 'axios';
 import { z } from 'zod';
 import { ApiError } from '../utils/api-error.js';
 
-interface SandboxCredentials { apiKey: string; apiSecret: string }
+interface FastrrCredentials { apiKey: string; apiSecret: string }
 
 const rupees = z.number().nonnegative();
 const catalogId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -32,12 +32,12 @@ const orderResult = z.object({
   shipping_charges: rupees.nullish()
 });
 
-// These calls are server-side only. Wiring session creation into checkout requires
-// reservation and order reconciliation rules confirmed against the merchant sandbox.
-export function createFastrrSandboxClient({ apiKey, apiSecret }: SandboxCredentials) {
-  if (!apiKey.trim() || !apiSecret.trim()) throw new Error('Fastrr sandbox API credentials are required');
+// Keep credentials and signing on the server. The checkout flow owns stock
+// reservations and reconciliation before it finalizes any order.
+export function createFastrrCheckoutClient({ apiKey, apiSecret }: FastrrCredentials) {
+  if (!apiKey.trim() || !apiSecret.trim()) throw new Error('Fastrr production API credentials are required');
   const http = axios.create({
-    baseURL: 'https://fastrr-api-dev.pickrr.com',
+    baseURL: 'https://checkout-api.shiprocket.com',
     timeout: 10_000,
     maxRedirects: 0
   });
@@ -57,11 +57,11 @@ export function createFastrrSandboxClient({ apiKey, apiSecret }: SandboxCredenti
       data = result.data;
     } catch (error) {
       const timedOut = axios.isAxiosError(error) && error.code === 'ECONNABORTED';
-      throw new ApiError(timedOut ? 504 : 502, timedOut ? 'Fastrr sandbox timed out' : 'Fastrr sandbox request failed');
+      throw new ApiError(timedOut ? 504 : 502, timedOut ? 'Fastrr checkout API timed out' : 'Fastrr checkout API request failed');
     }
     const envelope = z.object({ ok: z.literal(true), result: z.unknown() }).safeParse(data);
     const response = schema.safeParse(envelope.success ? envelope.data.result : undefined);
-    if (!response.success) throw new ApiError(502, 'Fastrr sandbox did not return a valid result');
+    if (!response.success) throw new ApiError(502, 'Fastrr checkout API did not return a valid result');
     return response.data;
   }
 
@@ -81,7 +81,7 @@ export function createFastrrSandboxClient({ apiKey, apiSecret }: SandboxCredenti
     async fetchOrder(orderId: string) {
       const requestedId = z.string().min(1).max(128).parse(orderId);
       const order = await post('/api/v1/custom-platform-order/details', { order_id: requestedId }, orderResult);
-      if (order.order_id !== requestedId) throw new ApiError(502, 'Fastrr sandbox order ID does not match the request');
+      if (order.order_id !== requestedId) throw new ApiError(502, 'Fastrr checkout order ID does not match the request');
       return order;
     }
   };
