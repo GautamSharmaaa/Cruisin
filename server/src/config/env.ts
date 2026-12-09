@@ -98,6 +98,7 @@ const envSchema = z.object({
   SENTRY_DSN: z.string().optional(),
   LOGISTICS_PROVIDER: z.literal('shiprocket').default('shiprocket'),
   SHIPROCKET_ENABLED: envBoolean(false),
+  FASTRR_CATALOG_ENABLED: envBoolean(false),
   SHIPROCKET_MODE: z.enum(['mock', 'live-readonly', 'live']).default('mock'),
   SHIPROCKET_ALLOW_LIVE_READS: envBoolean(false),
   SHIPROCKET_ALLOW_LIVE_DOCUMENTS: envBoolean(false),

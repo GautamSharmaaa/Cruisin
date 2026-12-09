@@ -19,6 +19,7 @@ import { InvoiceDownloadStatusModel } from './invoice-download-status.model.js';
 import { InvoiceModel } from './invoice.model.js';
 import { InvoiceSettingsModel } from './invoice-settings.model.js';
 import { ExchangeRequestModel } from './exchange-request.model.js';
+import { FastrrCatalogIdModel } from './fastrr-catalog-id.model.js';
 import { LogisticsAuditModel } from './logistics-audit.model.js';
 import { LogisticsJobModel } from './logistics-job.model.js';
 import { LogisticsNotificationEventModel } from './logistics-notification-event.model.js';
@@ -74,6 +75,7 @@ export const applicationModels = [
   CouponRedemptionModel,
   CouponUsageCounterModel,
   ExchangeRequestModel,
+  FastrrCatalogIdModel,
   InventoryModel,
   InvoiceCounterModel,
   InvoiceDownloadStatusModel,

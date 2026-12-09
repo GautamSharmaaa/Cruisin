@@ -58,7 +58,7 @@ const markCatalogueStale = (): void => { CatalogueHistoryService.markStale().cat
 const sortMap = { newest: { sortOrder: 1, createdAt: -1 }, 'price-asc': { basePrice: 1 }, 'price-desc': { basePrice: -1 }, 'best-selling': { lifetimeSales: -1, createdAt: -1 }, 'top-rated': { 'ratings.avg': -1 } } as const;
 const adminSortMap = { updated: { updatedAt: -1 }, newest: { createdAt: -1 }, oldest: { createdAt: 1 }, 'price-asc': { basePrice: 1 }, 'price-desc': { basePrice: -1 }, 'sales-desc': { lifetimeSales: -1 }, 'title-asc': { title: 1 } } as const;
 type AdminDirectSort = keyof typeof adminSortMap;
-const publicProductQuery = { isActive: true, isArchived: { $ne: true }, visibility: 'visible', status: 'published' } as const;
+export const publicProductQuery = { isActive: true, isArchived: { $ne: true }, visibility: 'visible', status: 'published' } as const;
 const publicProductProjection = '-costPrice -costBreakdown -rawCatalogueAttributes -catalogueSource -lastCatalogueImportId -categoryMappingRaw -collectionMappingRaw';
 const defaultCompleteTheFit = { title: 'Suggested', eyebrow: 'Your kit is building', description: 'Explore one more piece.' } as const;
 type RecommendationStrategy = 'manual' | 'frequently_bought_together' | 'best_sellers';
@@ -115,6 +115,14 @@ const collectionFromFilter = async (collection?: string, publicOnly = false): Pr
   return collectionDoc ? { _id: collectionDoc._id, slug: collectionDoc.slug, productIds: collectionDoc.productIds as unknown[] | undefined } : null;
 };
 
+export const productCollectionMembership = (collection: {
+  _id: unknown;
+  slug?: string;
+  productIds?: unknown[];
+}): Record<string, unknown> => ({
+  $or: [{ collections: collection._id }, { collectionSlugs: collection.slug }, { _id: { $in: collection.productIds ?? [] } }]
+});
+
 const tagList = (tags?: string | string[]): string[] => {
   if (!tags) return [];
   const values = Array.isArray(tags) ? tags : tags.split(',');
@@ -164,7 +172,7 @@ export const ProductService = {
     if (filters.collection) {
       const collection = await collectionFromFilter(filters.collection, true);
       if (!collection) return { items: [], total: 0, page: filters.page, pages: 0 };
-      and.push({ $or: [{ collections: collection._id }, { collectionSlugs: collection.slug }, { _id: { $in: collection.productIds ?? [] } }] });
+      and.push(productCollectionMembership(collection));
     }
     const tags = tagList(filters.tags);
     if (tags.length > 0) query.tags = { $in: tagMatchers(tags) };
