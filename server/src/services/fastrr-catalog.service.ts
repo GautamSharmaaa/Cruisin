@@ -14,29 +14,30 @@ const key = (kind: CatalogKind, id: unknown): CatalogKey => `${kind}:${String(id
 const visibleCollection = { isVisible: true, isPublished: { $ne: false } } as const;
 const htmlText = (value: string): string => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-async function allocateId(_id: CatalogKey): Promise<number> {
-  for (let attempt = 0; attempt < 5; attempt++) {
+async function catalogIds(keys: CatalogKey[]): Promise<(catalogKey: CatalogKey) => number> {
+  const ids = new Map<string, number>();
+  let pending = [...new Set(keys)];
+  for (let attempt = 0; pending.length && attempt <= 5; attempt++) {
+    const rows = await FastrrCatalogIdModel.find({ _id: { $in: pending } }).lean();
+    for (const row of rows) ids.set(row._id, row.externalId);
+    pending = pending.filter(catalogKey => !ids.has(catalogKey));
+    if (!pending.length || attempt === 5) break;
+
     try {
-      const row = await FastrrCatalogIdModel.findOneAndUpdate(
-        { _id },
-        { $setOnInsert: { externalId: randomInt(1, 2 ** 48 - 1) } },
-        { upsert: true, new: true, lean: true }
-      );
-      if (row) return row.externalId;
+      await FastrrCatalogIdModel.bulkWrite(pending.map(catalogKey => ({
+        updateOne: {
+          filter: { _id: catalogKey },
+          update: { $setOnInsert: { externalId: randomInt(1, 2 ** 48 - 1) } },
+          upsert: true
+        }
+      })), { ordered: false });
     } catch (error) {
+      // Another request may have inserted a mapping, or a random ID may have
+      // collided. Re-read the mappings before allocating any missing IDs.
       if (!(typeof error === 'object' && error && 'code' in error && error.code === 11000)) throw error;
     }
   }
-  throw new Error('Unable to allocate a Fastrr catalog ID');
-}
-
-async function catalogIds(keys: CatalogKey[]): Promise<(catalogKey: CatalogKey) => number> {
-  const rows = await FastrrCatalogIdModel.find({ _id: { $in: keys } }).lean();
-  const ids = new Map(rows.map(row => [row._id, row.externalId]));
-  // Existing IDs are read in one query. Keep allocation sequential on the initial sync.
-  for (const catalogKey of new Set(keys)) {
-    if (!ids.has(catalogKey)) ids.set(catalogKey, await allocateId(catalogKey));
-  }
+  if (pending.length) throw new Error('Unable to allocate all Fastrr catalog IDs');
   return (catalogKey) => {
     const id = ids.get(catalogKey);
     if (id === undefined) throw new Error('Fastrr catalog ID is missing');
