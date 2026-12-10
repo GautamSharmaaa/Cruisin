@@ -81,6 +81,18 @@ export const COPY = {
   },
   fields: { label: 'Label', fullName: 'Full name', phone: 'Phone', whatsapp: 'WhatsApp number', city: 'City', state: 'State', postalCode: 'Postal code', country: 'Country', street: 'Street', landmark: 'Landmark', addressType: 'Address type', defaultCountry: 'India' },
   auth: {
+    fastrr: {
+      signIn: 'Continue with Shiprocket',
+      phone: 'Indian mobile number',
+      code: 'Shiprocket code',
+      send: 'Send code by SMS',
+      verify: 'Verify and sign in',
+      back: 'Use another sign-in method',
+      changeNumber: 'Change number',
+      sent: 'Enter the code Shiprocket sent by SMS.',
+      consent: 'Shiprocket verifies your phone number. Cruisin uses the verified number to sign you in or create your account.',
+      privacy: 'Shiprocket privacy policy'
+    },
     minimal: { expandForm:'Expand form',collapseForm:'Collapse form',welcome: 'Welcome back.', intro: 'Your favourites. Your next chapter.', codeTitle: 'Check your WhatsApp.', created: 'Account created. Check your email to verify it, then sign in.', createdLabel: 'Account created' },
     login: 'Login',
     register: 'Register',

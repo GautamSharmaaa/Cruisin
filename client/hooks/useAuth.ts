@@ -69,6 +69,17 @@ export const useVerifyOtp = () => {
   });
 };
 
+export const useVerifyFastrrOtp = () => {
+  const onAuthSuccess = useAuthSuccess();
+  return useMutation({
+    mutationFn: async (otp: string): Promise<AuthResult> => {
+      const response = await api.post<ApiEnvelope<AuthResult>>('/auth/fastrr/verify', { otp }, { timeout: 25_000 });
+      return response.data.data;
+    },
+    onSuccess: onAuthSuccess
+  });
+};
+
 export const useRegister = () => useMutation({ mutationFn: async (input: { name: string; email: string; password: string }): Promise<User> => { const response = await api.post<ApiEnvelope<User>>('/auth/register', input); return response.data.data; } });
 
 export const useVerifyEmail = () => useMutation({ mutationFn: async (token: string): Promise<void> => { await api.post('/auth/verify-email', { token }); } });

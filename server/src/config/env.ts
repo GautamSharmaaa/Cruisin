@@ -100,6 +100,7 @@ const envSchema = z.object({
   SHIPROCKET_ENABLED: envBoolean(false),
   FASTRR_CATALOG_ENABLED: envBoolean(false),
   FASTRR_CHECKOUT_ENABLED: envBoolean(false),
+  FASTRR_LOGIN_ENABLED: envBoolean(false),
   FASTRR_API_KEY: optionalSecret,
   FASTRR_API_SECRET: optionalSecret,
   FASTRR_WEBHOOK_TOKEN: z.preprocess(value => value === '' ? undefined : value, z.string().regex(/^[A-Za-z0-9_-]{43,128}$/).optional()),

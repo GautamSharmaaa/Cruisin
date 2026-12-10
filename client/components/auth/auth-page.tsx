@@ -17,6 +17,7 @@ import { IDENTITY_CONFIG } from '@/constants/config';
 import { COPY } from '@/constants/copy';
 import { ROUTES } from '@/constants/routes';
 import { useGoogleLogin, useLogin, useRegister, useRequestOtp, useVerifyOtp } from '@/hooks/useAuth';
+import { FastrrSignIn, useFastrrLoginAvailable } from './fastrr-sign-in';
 import { e164PhoneSchema, loginSchema, registerSchema, otpVerifySchema } from '@/lib/schemas';
 import { acquireBodyScrollLock } from '@/lib/body-scroll-lock';
 import {useCompactAuth} from '@/hooks/useCompactAuth';
@@ -68,6 +69,8 @@ export interface AuthPageProps {
 }
 
 export function AuthPage({ initialTab, presentation = 'page', initialMethod, redirectTo, onDismiss }: AuthPageProps): ReactNode {
+  const fastrrAvailable = useFastrrLoginAvailable();
+  const [showFastrr, setShowFastrr] = useState(false);
   const [mounted,setMounted]=useState(false);
   useEffect(()=>setMounted(true),[]);
   const compact=useCompactAuth();
@@ -239,7 +242,7 @@ export function AuthPage({ initialTab, presentation = 'page', initialMethod, red
     {surface==='sheet'?<button className="auth-dismiss" type="button" onClick={dismiss} aria-label={COPY.common.close}><X size={20} strokeWidth={1.4}/></button>:null}
     <Link href={ROUTES.home} onClick={onDismiss} className="auth-identity brand-wordmark-script">{COPY.brand.name}</Link>
     <div className="auth-heading"><h1 id={titleId}>{title}</h1><p>{isOtp?`${COPY.auth.whatsapp.sentTo} ${formatPhone(countryCode,nationalNumber)}`:COPY.auth.minimal.intro}</p></div>
-    {isOtp?<form noValidate onSubmit={verifyForm.handleSubmit(verifyCode)} data-testid="otp-bottom-sheet" className="auth-form auth-otp-form">
+    {showFastrr && fastrrAvailable ? <FastrrSignIn onSignedIn={finishAuth} onClose={() => setShowFastrr(false)} /> : isOtp?<form noValidate onSubmit={verifyForm.handleSubmit(verifyCode)} data-testid="otp-bottom-sheet" className="auth-form auth-otp-form">
       <button type="button" onClick={resetOtp} className="auth-text-action auth-change-number"><ArrowLeft size={14}/>{COPY.auth.whatsapp.changeNumber}</button>
       <Controller control={verifyForm.control} name="otp" render={({field})=><OtpCodeInput id={otpId} value={field.value??''} name={field.name} inputRef={field.ref} onBlur={field.onBlur} onValueChange={handleOtpValueChange} error={otpError} isLoading={verifyOtp.isPending}/>}/>
       <input type="hidden" {...verifyForm.register('requestId')}/>
@@ -276,6 +279,7 @@ export function AuthPage({ initialTab, presentation = 'page', initialMethod, red
       {authError?<p className="auth-error" role="alert">{authError.message}</p>:null}
       {IDENTITY_CONFIG.whatsappOtpEnabled?<button type="button" className="auth-text-action auth-switch" onClick={showWhatsApp}>{COPY.auth.whatsapp.useWhatsAppInstead}</button>:null}
     </div>}
+    {fastrrAvailable && !showFastrr && !isOtp ? <Button type="button" className="auth-primary" onClick={() => setShowFastrr(true)}>{COPY.auth.fastrr.signIn}</Button> : null}
     {consent}
   </div>;
 

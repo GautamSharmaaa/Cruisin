@@ -1,7 +1,7 @@
 // Governed by .rules v1.0
 import { Schema, model, type InferSchemaType } from 'mongoose';
 
-export const authProviderNames = ['email', 'google', 'whatsapp'] as const;
+export const authProviderNames = ['email', 'google', 'whatsapp', 'fastrr'] as const;
 
 const authProviderSchema = new Schema(
   {

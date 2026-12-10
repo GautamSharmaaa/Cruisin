@@ -7,8 +7,21 @@ import { authLimiter, otpRequestLimiter, otpVerifyLimiter } from '../../middlewa
 import { validate } from '../../middleware/validate.middleware.js';
 import { addressBookSchema, addressSchema, forgotPasswordSchema, googleLoginSchema, loginSchema, otpRequestSchema, otpVerifySchema, passwordChangeSchema, preferenceSchema, profileUpdateSchema, refreshSchema, registerSchema, resetPasswordSchema, verifyEmailSchema } from '../../validators/auth.validator.js';
 import { idParamSchema } from '../../validators/common.validator.js';
+import { fastrrOtpRequestSchema, fastrrOtpVerifySchema } from '../../validators/auth.validator.js';
+import { storefrontBrowserOrigins } from '../../config/origins.js';
+import { ApiError } from '../../utils/api-error.js';
 
 export const authRouter = Router();
+authRouter.get('/fastrr/config', AuthController.fastrrConfig);
+authRouter.use('/fastrr', (req, _res, next) => {
+  if (!req.headers.origin || !storefrontBrowserOrigins.includes(req.headers.origin)) {
+    next(new ApiError(403, 'Request origin is not allowed'));
+    return;
+  }
+  next();
+});
+authRouter.post('/fastrr/request', otpRequestLimiter, validate({ body: fastrrOtpRequestSchema }), AuthController.requestFastrrOtp);
+authRouter.post('/fastrr/verify', otpVerifyLimiter, validate({ body: fastrrOtpVerifySchema }), AuthController.verifyFastrrOtp);
 authRouter.post('/register', authLimiter, validate({ body: registerSchema }), AuthController.register);
 authRouter.post('/login', authLimiter, requireBrowserOrigin, validate({ body: loginSchema }), AuthController.login);
 authRouter.post('/refresh', authLimiter, requireBrowserOrigin, validate({ body: refreshSchema }), AuthController.refresh);

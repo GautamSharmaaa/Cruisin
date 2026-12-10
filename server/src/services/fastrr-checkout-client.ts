@@ -18,6 +18,12 @@ const checkoutInput = z.object({
 });
 
 export const fastrrOrderIdSchema = z.string().trim().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const providerError = z.object({ error: z.object({ message: z.string() }) });
+const isInvalidOtp = (data: unknown): boolean => {
+  const parsed = providerError.safeParse(data);
+  return parsed.success && /^invalid otp\b/i.test(parsed.data.error.message);
+};
+
 const checkoutResult = z.object({
   token: z.string().min(1),
   expires_at: z.iso.datetime({ offset: true }),
@@ -65,30 +71,46 @@ export function createFastrrCheckoutClient({ apiKey, apiSecret }: FastrrCredenti
     maxRedirects: 0
   });
 
-  async function post<T extends z.ZodType>(path: string, body: object, schema: T): Promise<z.output<T>> {
-    const payload = JSON.stringify({ ...body, timestamp: new Date().toISOString() });
-    const signature = createHmac('sha256', apiSecret).update(payload, 'utf8').digest('base64');
+  async function post<T extends z.ZodType>(
+    path: string, body: object, schema: T, auth: 'signed' | 'otp' | 'customer' = 'signed'
+  ): Promise<z.output<T>> {
+    const payload = JSON.stringify(auth === 'signed' ? { ...body, timestamp: new Date().toISOString() } : body);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (auth === 'signed') {
+      headers['X-Api-Key'] = apiKey;
+      headers['X-Api-HMAC-SHA256'] = createHmac('sha256', apiSecret).update(payload, 'utf8').digest('base64');
+    }
     let data: unknown;
     try {
-      const result = await http.post<unknown>(path, payload, {
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Api-Key': apiKey,
-          'X-Api-HMAC-SHA256': signature
-        }
-      });
+      const result = await http.post<unknown>(path, payload, { headers });
       data = result.data;
     } catch (error) {
+      if (auth === 'otp' && axios.isAxiosError(error) && isInvalidOtp(error.response?.data)) {
+        throw new ApiError(400, 'The Shiprocket code is incorrect');
+      }
       const timedOut = axios.isAxiosError(error) && error.code === 'ECONNABORTED';
-      throw new ApiError(timedOut ? 504 : 502, timedOut ? 'Fastrr checkout API timed out' : 'Fastrr checkout API request failed');
+      throw new ApiError(timedOut ? 504 : 502, timedOut ? 'Fastrr API timed out' : 'Fastrr API request failed');
     }
+    if (auth === 'otp' && isInvalidOtp(data)) throw new ApiError(400, 'The Shiprocket code is incorrect');
     const envelope = z.object({ ok: z.literal(true), result: z.unknown() }).safeParse(data);
     const response = schema.safeParse(envelope.success ? envelope.data.result : undefined);
-    if (!response.success) throw new ApiError(502, 'Fastrr checkout API did not return a valid result');
+    if (!response.success) throw new ApiError(502, 'Fastrr API did not return a valid result');
     return response.data;
   }
 
   return {
+    async requestLoginOtp(phone: string) {
+      return post('/api/v1/access-token/s2s-login/initiate', {
+        country_code: '91', phone, modes: ['SMS']
+      }, z.object({ token: z.string().min(1) }));
+    },
+    async verifyLoginOtp(token: string, otp: string) {
+      const verified = await post('/api/v1/access-token/s2s-login/verify', {
+        token, otp, user_address_consent: false
+      }, z.object({ authorised_customer_token: z.string().min(1) }), 'otp');
+      return post('/api/v1/customer-data', { token: verified.authorised_customer_token },
+        z.object({ phone: z.string(), country_code: z.union([z.string(), z.number()]).nullish() }), 'customer');
+    },
     async createSession(input: z.input<typeof checkoutInput>) {
       const intent = checkoutInput.parse(input);
       return post('/api/v1/access-token/checkout', {

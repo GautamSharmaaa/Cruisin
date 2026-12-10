@@ -21,6 +21,7 @@ import { sendEmail } from '../utils/send-email.js';
 import type { AccessTokenPayload, AdminRole, UserRole } from '../types/auth.types.js';
 import { IdentityProviderService, type GoogleIdentity } from './identity-provider.service.js';
 import { AddressBookService } from './address-book.service.js';
+import { withMongoTransaction } from '../utils/mongo-transaction.js';
 
 export interface AuthTokens { accessToken: string; refreshToken: string; }
 export interface AuthUserDto { id: string; name: string; email: string; role: string; isVerified: boolean; avatar?: string; phone?: string; whatsappNumber?: string; profileIncomplete?: boolean; }
@@ -111,6 +112,44 @@ const rotateRefresh = async (refreshToken: string, context: RequestContext): Pro
 };
 
 export const AuthService = {
+  async fastrrLogin(phone: string, context: RequestContext = {}): Promise<{ user: AuthUserDto; tokens: AuthTokens }> {
+    const normalized = normalizePhone(phone);
+    const email = phoneEmail(normalized);
+    const providerKey = { provider: 'fastrr', providerPhone: normalized } as const;
+    const user = await withMongoTransaction(async session => {
+      const linked = await AuthProviderModel.findOne(providerKey).session(session ?? null);
+      const candidates = await UserModel.find({
+        $or: [{ phone: normalized }, { whatsappNumber: normalized }, { email }, ...(linked ? [{ _id: linked.user }] : [])]
+      }).limit(2).session(session ?? null);
+      const existing = candidates[0];
+      if (linked && (!linked.isVerified || !existing || String(linked.user) !== String(existing._id))) {
+        throw new ApiError(409, 'Sign in using your existing Cruisin method');
+      }
+      if (candidates.length > 1 || (existing && (
+        existing.role !== 'customer' || !existing.isActive || existing.status !== 'active' ||
+        existing.deletedAt || (existing.phone !== normalized && existing.whatsappNumber !== normalized) ||
+        (!linked && !(existing.phone === normalized && existing.phoneVerifiedAt) &&
+          !(existing.whatsappNumber === normalized && existing.whatsappVerifiedAt))
+      ))) throw new ApiError(409, 'Sign in using your existing Cruisin method');
+
+      const now = new Date();
+      const record = existing ?? new UserModel({
+        name: 'Cruisin Member', email, phone: normalized, phoneVerifiedAt: now,
+        isVerified: true, status: 'active', passwordHash: await bcrypt.hash(randomToken(), 12)
+      });
+      record.lastLogin = now;
+      await record.save({ session });
+      if (!linked) {
+        await AuthProviderModel.create([{
+          ...providerKey, user: record._id, isVerified: true, linkedAt: now
+        }], { session });
+      }
+      return record;
+    });
+    const tokens = await issueTokens({ userId: String(user._id), email: user.email, role: 'customer' }, context);
+    await logSecurityEvent(String(user._id), 'fastrr_otp_login', context);
+    return { user: toUserDto(user), tokens };
+  },
   async register(input: { name: string; email: string; password: string }): Promise<AuthUserDto> {
     const email = normalizeEmail(input.email);
     const existing = await UserModel.exists({ email });

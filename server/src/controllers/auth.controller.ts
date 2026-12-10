@@ -7,6 +7,7 @@ import { ApiResponse } from '../utils/api-response.js';
 import { asyncHandler } from '../utils/async-handler.js';
 import { ApiError } from '../utils/api-error.js';
 import { adminBrowserOrigins } from '../config/origins.js';
+import { fastrrLoginEnabled, FastrrLoginService } from '../services/fastrr-login.service.js';
 
 const cookieOptions = {
   httpOnly: true,
@@ -27,6 +28,25 @@ const readRefreshToken = (req: Request): string => {
 };
 
 export const AuthController = {
+  fastrrConfig: (_req: Request, res: Response): void => {
+    res.set('Cache-Control', 'no-store').json(new ApiResponse({ enabled: fastrrLoginEnabled() }, 'Shiprocket Login availability'));
+  },
+  requestFastrrOtp: asyncHandler(async (req: Request<Record<string, string>, unknown, { phone: string }>, res: Response) => {
+    const { challengeId } = await FastrrLoginService.request(req.body.phone);
+    res.set('Cache-Control', 'no-store')
+      .cookie('fastrrLoginChallenge', challengeId, { ...cookieOptions, path: '/api/v1/auth/fastrr', maxAge: 300_000 })
+      .json(new ApiResponse(null, 'Shiprocket code requested'));
+  }),
+  verifyFastrrOtp: asyncHandler(async (req: Request<Record<string, string>, unknown, { otp: string }>, res: Response) => {
+    const challenge = req.cookies.fastrrLoginChallenge;
+    if (typeof challenge !== 'string' || !/^[a-f0-9-]{36}$/.test(challenge)) throw new ApiError(400, 'Request a Shiprocket sign-in code first');
+    const phone = await FastrrLoginService.verify(challenge, req.body.otp);
+    const result = await AuthService.fastrrLogin(phone, requestContext(req));
+    res.set('Cache-Control', 'no-store')
+      .clearCookie('fastrrLoginChallenge', { httpOnly: true, secure: cookieOptions.secure, sameSite: cookieOptions.sameSite, domain: cookieOptions.domain, path: '/api/v1/auth/fastrr' })
+      .cookie('refreshToken', result.tokens.refreshToken, cookieOptions)
+      .json(new ApiResponse({ user: result.user, accessToken: result.tokens.accessToken }, 'Shiprocket login successful'));
+  }),
   register: asyncHandler(async (req: Request<Record<string, string>, unknown, { name: string; email: string; password: string }>, res: Response): Promise<void> => { const user = await AuthService.register(req.body); res.status(201).json(new ApiResponse(user, 'Registration successful. Verify your email.')); }),
   login: asyncHandler(async (req: Request<Record<string, string>, unknown, { email: string; password: string }>, res: Response): Promise<void> => { const result = await AuthService.login(req.body, requestContext(req)); res.cookie(refreshCookieName(req), result.tokens.refreshToken, cookieOptions); res.json(new ApiResponse({ user: result.user, accessToken: result.tokens.accessToken }, 'Login successful')); }),
   googleLogin: asyncHandler(async (req: Request<Record<string, string>, unknown, { credential: string }>, res: Response): Promise<void> => { const identity = await IdentityProviderService.verifyGoogleCredential(req.body.credential); const result = await AuthService.googleLogin(identity, requestContext(req)); res.cookie(refreshCookieName(req), result.tokens.refreshToken, cookieOptions); res.json(new ApiResponse({ user: result.user, accessToken: result.tokens.accessToken }, 'Google login successful')); }),
