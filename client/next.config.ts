@@ -21,6 +21,14 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   transpilePackages: ['@cruisin/ui'],
   async headers() { return [{ source: '/(.*)', headers: securityHeaders }, {source:'/cms-preview/:path*',headers:[{key:'Content-Security-Policy',value:securityHeaders[0].value.replace("frame-ancestors 'self'",`frame-ancestors 'self' ${cmsAdminOrigin}`)},{key:'Cache-Control',value:'private, no-store'},{key:'Referrer-Policy',value:'no-referrer'},{key:'X-Robots-Tag',value:'noindex, nofollow'}]}]; },
+  async redirects() {
+    return [{
+      source: '/:path*',
+      has: [{ type: 'host', value: '(?:www\\.)?cruisin\\.co\\.in' }],
+      destination: 'https://cruisin.in/:path*',
+      permanent: true
+    }];
+  },
   async rewrites() {
     return apiProxyTarget ? [{ source: '/api/v1/:path*', destination: `${apiProxyTarget}/api/v1/:path*` }] : [];
   },
