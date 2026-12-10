@@ -100,6 +100,7 @@ export const COPY = {
     createAccount: 'Create account',
     myAccount: 'My account',
     privateAccess: 'Private client access',
+    loadingMethods: 'Loading sign-in options…',
     checkingSession: 'Checking your private client access...',
     newClient: 'New to Cruisin?',
     existingClient: 'Already a private client?',
@@ -152,9 +153,9 @@ export const COPY = {
       privacy: 'privacy policy'
     },
     prompts: {
-      checkout: { title: 'Continue securely', body: 'Use your WhatsApp number to sign in or create your account in one step. Your cart will be waiting.', dismiss: 'Continue shopping' },
-      wishlist: { title: 'Save this piece', body: 'Continue with WhatsApp to save favourites and access them across devices.', dismiss: 'Not now' },
-      orders: { title: 'View your orders', body: 'Continue with WhatsApp to access your private order history and delivery updates.', dismiss: 'Continue shopping' }
+      checkout: { title: 'Continue securely', body: 'Sign in to continue. Your cart will be waiting.', dismiss: 'Continue shopping' },
+      wishlist: { title: 'Save this piece', body: 'Sign in to save favourites and access them across devices.', dismiss: 'Not now' },
+      orders: { title: 'View your orders', body: 'Sign in to access your order history and delivery updates.', dismiss: 'Continue shopping' }
     }
   },
   account: { title: 'Account', eyebrow: 'Private Client', profile: 'Profile', orders: 'Orders', wishlist: 'Wishlist', addresses: 'Addresses', security: 'Security', notifications: 'Notifications', preferences: 'Preferences', membership: 'Membership', recentOrders: 'Recent Orders', rewardPoints: 'Reward Points', savedAddresses: 'Saved Addresses', securityEvents: 'Security Events', connectedAccounts: 'Connected Accounts', activeSessions: 'Active Sessions', deviceHistory: 'Device History', logoutOthers: 'Logout Other Devices', revoke: 'Revoke', linked: 'Connected', notLinked: 'Not Connected', noOrders: 'No recent orders yet.', noNotifications: 'Nothing needs your attention.', noEvents: 'No security events yet.', noSessions: 'No active sessions found.', marketingEmails: 'Marketing emails', orderEmails: 'Order and delivery emails', pushNotifications: 'In-app notifications', smsNotifications: 'SMS notifications', whatsappNotifications: 'WhatsApp notifications', language: 'Language', currency: 'Currency', home: 'Home', office: 'Office', other: 'Other', default: 'Default', delete: 'Delete Account', save: 'Save Changes', saved: 'Changes saved' },

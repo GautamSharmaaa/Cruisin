@@ -17,7 +17,7 @@ import { IDENTITY_CONFIG } from '@/constants/config';
 import { COPY } from '@/constants/copy';
 import { ROUTES } from '@/constants/routes';
 import { useGoogleLogin, useLogin, useRegister, useRequestOtp, useVerifyOtp } from '@/hooks/useAuth';
-import { FastrrSignIn, useFastrrLoginAvailable } from './fastrr-sign-in';
+import { FastrrSignIn, useFastrrLoginConfig } from './fastrr-sign-in';
 import { e164PhoneSchema, loginSchema, registerSchema, otpVerifySchema } from '@/lib/schemas';
 import { acquireBodyScrollLock } from '@/lib/body-scroll-lock';
 import {useCompactAuth} from '@/hooks/useCompactAuth';
@@ -69,8 +69,9 @@ export interface AuthPageProps {
 }
 
 export function AuthPage({ initialTab, presentation = 'page', initialMethod, redirectTo, onDismiss }: AuthPageProps): ReactNode {
-  const fastrrAvailable = useFastrrLoginAvailable();
-  const [showFastrr, setShowFastrr] = useState(false);
+  const fastrrConfig = useFastrrLoginConfig();
+  const fastrrAvailable = fastrrConfig.data?.enabled === true;
+  const [preferFastrr, setPreferFastrr] = useState<boolean>();
   const [mounted,setMounted]=useState(false);
   useEffect(()=>setMounted(true),[]);
   const compact=useCompactAuth();
@@ -87,6 +88,10 @@ export function AuthPage({ initialTab, presentation = 'page', initialMethod, red
   const router = useRouter();
   const searchParams = useSearchParams();
   const [tab, setTab] = useState<AuthTab>(initialTab);
+  const defaultToFastrr = initialTab === 'signin' && !initialMethod && !searchParams.has('method');
+  const preferShiprocket = preferFastrr ?? defaultToFastrr;
+  const showFastrr = preferShiprocket && fastrrAvailable;
+  const checkingFastrr = preferShiprocket && fastrrConfig.isPending;
   const [showAlternatives, setShowAlternatives] = useState(() => !IDENTITY_CONFIG.whatsappOtpEnabled || initialTab==='signup' || initialMethod === 'alternative' || searchParams.get('method') === 'alternative');
   const [countryCode, setCountryCode] = useState('+91');
   const [nationalNumber, setNationalNumber] = useState('');
@@ -123,11 +128,11 @@ export function AuthPage({ initialTab, presentation = 'page', initialMethod, red
   }, [surface]);
 
   useEffect(() => {
-    if(surface!=='sheet')return;
+    if(surface!=='sheet'||showFastrr||checkingFastrr)return;
     const focusId=requestOtp.data?otpId:showAlternatives?`auth-${tab==='signup'?'name':'email'}-${instance}`:phoneId;
     const focusTimer=window.setTimeout(()=>document.getElementById(focusId)?.focus(),80);
     return () => window.clearTimeout(focusTimer);
-  }, [instance,otpId,phoneId,surface,requestOtp.data,showAlternatives,tab]);
+  }, [instance,otpId,phoneId,surface,requestOtp.data,showAlternatives,showFastrr,checkingFastrr,tab]);
 
   useEffect(() => {
     if (secondsRemaining <= 0) return;
@@ -143,7 +148,7 @@ export function AuthPage({ initialTab, presentation = 'page', initialMethod, red
     const observer = new ResizeObserver(updateWidth);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [showAlternatives]);
+  }, [showAlternatives, showFastrr, checkingFastrr]);
 
   const resetOtp = (): void => {
     requestOtp.reset();
@@ -242,7 +247,7 @@ export function AuthPage({ initialTab, presentation = 'page', initialMethod, red
     {surface==='sheet'?<button className="auth-dismiss" type="button" onClick={dismiss} aria-label={COPY.common.close}><X size={20} strokeWidth={1.4}/></button>:null}
     <Link href={ROUTES.home} onClick={onDismiss} className="auth-identity brand-wordmark-script">{COPY.brand.name}</Link>
     <div className="auth-heading"><h1 id={titleId}>{title}</h1><p>{isOtp?`${COPY.auth.whatsapp.sentTo} ${formatPhone(countryCode,nationalNumber)}`:COPY.auth.minimal.intro}</p></div>
-    {showFastrr && fastrrAvailable ? <FastrrSignIn onSignedIn={finishAuth} onClose={() => setShowFastrr(false)} /> : isOtp?<form noValidate onSubmit={verifyForm.handleSubmit(verifyCode)} data-testid="otp-bottom-sheet" className="auth-form auth-otp-form">
+    {checkingFastrr ? <p className="auth-status" role="status">{COPY.auth.loadingMethods}</p> : showFastrr ? <FastrrSignIn active={mounted} onSignedIn={finishAuth} onClose={() => setPreferFastrr(false)} /> : isOtp?<form noValidate onSubmit={verifyForm.handleSubmit(verifyCode)} data-testid="otp-bottom-sheet" className="auth-form auth-otp-form">
       <button type="button" onClick={resetOtp} className="auth-text-action auth-change-number"><ArrowLeft size={14}/>{COPY.auth.whatsapp.changeNumber}</button>
       <Controller control={verifyForm.control} name="otp" render={({field})=><OtpCodeInput id={otpId} value={field.value??''} name={field.name} inputRef={field.ref} onBlur={field.onBlur} onValueChange={handleOtpValueChange} error={otpError} isLoading={verifyOtp.isPending}/>}/>
       <input type="hidden" {...verifyForm.register('requestId')}/>
@@ -279,7 +284,7 @@ export function AuthPage({ initialTab, presentation = 'page', initialMethod, red
       {authError?<p className="auth-error" role="alert">{authError.message}</p>:null}
       {IDENTITY_CONFIG.whatsappOtpEnabled?<button type="button" className="auth-text-action auth-switch" onClick={showWhatsApp}>{COPY.auth.whatsapp.useWhatsAppInstead}</button>:null}
     </div>}
-    {fastrrAvailable && !showFastrr && !isOtp ? <Button type="button" className="auth-primary" onClick={() => setShowFastrr(true)}>{COPY.auth.fastrr.signIn}</Button> : null}
+    {fastrrAvailable && !showFastrr && !isOtp ? <Button type="button" className="auth-primary" onClick={() => setPreferFastrr(true)}>{COPY.auth.fastrr.signIn}</Button> : null}
     {consent}
   </div>;
 

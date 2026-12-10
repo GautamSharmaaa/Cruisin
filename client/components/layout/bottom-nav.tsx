@@ -94,7 +94,7 @@ export function BottomNav({ onSearch }: BottomNavProps): ReactNode {
       <Link className="flex items-center justify-center text-text-secondary transition hover:text-accent-gold active:scale-[0.98]" aria-label={COPY.shop.title} href={ROUTES.shop}><Store data-shop-all-mark aria-hidden="true" size={20} strokeWidth={1.35} /></Link>
       <button className="flex items-center justify-center text-accent-gold transition active:scale-[0.98]" aria-label={COPY.nav.search} onClick={onSearch}><Search size={18} /></button>
       <button type="button" className="flex items-center justify-center text-text-secondary transition active:scale-[0.98]" aria-label={COPY.nav.wishlist} onClick={() => user ? window.location.assign(ROUTES.wishlist) : openMobileAuth({ next: ROUTES.wishlist })}><Heart size={18} /></button>
-      {user ? <Link className="flex items-center justify-center text-text-secondary transition active:scale-[0.98]" aria-label={COPY.nav.account} href={ROUTES.account}><User size={18} /></Link> : <button type="button" className="flex items-center justify-center text-text-secondary transition active:scale-[0.98]" aria-label={COPY.auth.whatsapp.continue} onClick={() => openMobileAuth({ next: pathname })}><User size={18} /></button>}
+      {user ? <Link className="flex items-center justify-center text-text-secondary transition active:scale-[0.98]" aria-label={COPY.nav.account} href={ROUTES.account}><User size={18} /></Link> : <button type="button" className="flex items-center justify-center text-text-secondary transition active:scale-[0.98]" aria-label={COPY.auth.signIn} onClick={() => openMobileAuth({ next: pathname })}><User size={18} /></button>}
     </nav>
   </>;
 }

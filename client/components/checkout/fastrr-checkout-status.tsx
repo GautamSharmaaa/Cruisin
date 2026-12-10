@@ -44,7 +44,7 @@ export function FastrrCheckoutStatus({ orderId }: FastrrCheckoutStatusProps): Re
   return <main className="mx-auto max-w-xl px-6 py-32 text-center">
     <h1 className="font-display text-3xl">{COPY.checkout.pendingOrder}</h1>
     <p className="mt-4 text-text-secondary" aria-live="polite">{message}</p>
-    {initialized && !user ? <Link href={signIn} className="mt-6 inline-flex text-accent-gold">{COPY.auth.whatsapp.continue}</Link> : null}
+    {initialized && !user ? <Link href={signIn} className="mt-6 inline-flex text-accent-gold">{COPY.auth.signIn}</Link> : null}
     {user && state === 'expired' ? <Link href={ROUTES.cart} className="mt-6 inline-flex text-accent-gold">{COPY.checkout.fastrr.returnToBag}</Link> : null}
     {user && state !== 'expired' ? <Link href={ROUTES.orders} className="mt-6 inline-flex text-accent-gold">{COPY.checkout.myOrders}</Link> : null}
   </main>;

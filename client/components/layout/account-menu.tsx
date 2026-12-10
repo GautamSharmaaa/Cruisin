@@ -1,6 +1,7 @@
 // Governed by .rules v1.0
 'use client';
 
+import { useFastrrLoginConfig } from '@/components/auth/fastrr-sign-in';
 import { LogOut, Settings, User } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -17,6 +18,7 @@ export interface AccountMenuProps { }
 
 export function AccountMenu(_props: AccountMenuProps): ReactNode {
   const compact=useCompactAuth();
+  const primarySignInLabel = useFastrrLoginConfig().data?.enabled ? COPY.auth.fastrr.signIn : COPY.auth.whatsapp.continue;
   const {openMobileAuth}=useMobileAuthSheet();
   const [open, setOpen] = useState(false);
   const [protectedAction, setProtectedAction] = useState<'wishlist' | 'orders' | null>(null);
@@ -52,7 +54,7 @@ export function AccountMenu(_props: AccountMenuProps): ReactNode {
         </> : <div className="grid gap-2 p-2">
           {protectedLink('wishlist', COPY.nav.wishlist)}
           {protectedLink('orders', COPY.account.orders)}
-          <Link role="menuitem" href={login} onClick={() => setOpen(false)} className="flex h-11 items-center justify-center bg-accent-gold px-4 text-center text-xs font-medium uppercase tracking-[0.1em] text-text-inverse">{COPY.auth.whatsapp.continue}</Link>
+          <Link role="menuitem" href={login} onClick={() => setOpen(false)} className="flex h-11 items-center justify-center bg-accent-gold px-4 text-center text-xs font-medium uppercase tracking-[0.1em] text-text-inverse">{primarySignInLabel}</Link>
           <Link role="menuitem" href={login + '&method=alternative'} onClick={() => setOpen(false)} className="flex h-11 items-center justify-center border border-border px-4 text-center text-xs font-medium uppercase tracking-[0.1em] text-text-primary transition hover:border-border-strong">{COPY.auth.whatsapp.useAlternatives}</Link>
         </div>}
       </div> : null}
