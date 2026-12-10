@@ -10,6 +10,7 @@ import { LogisticsQuoteModel } from "../../models/logistics-quote.model.js";
 import { OrderModel } from "../../models/order.model.js";
 import { ProductModel } from "../../models/product.model.js";
 import { ShipmentModel } from "../../models/shipment.model.js";
+import { env } from "../../config/env.js";
 import { UserModel } from "../../models/user.model.js";
 import type {
   LogisticsAddress,
@@ -371,6 +372,9 @@ export const LogisticsService = {
     const shipment = await getShipment(shipmentId);
     if (shipment.providerOrderId && shipment.providerShipmentId)
       return shipment;
+    if (env.FASTRR_SHIPMENT_OWNER !== 'cruisin' && await OrderModel.exists({ _id: shipment.order, paymentProvider: 'fastrr' })) {
+      throw new ApiError(409, 'Confirm Fastrr shipment ownership before booking a courier');
+    }
     if (shipment.shipmentStatus === "pending_provider")
       throw new ApiError(409, "Provider order creation is already in progress");
     if (!logisticsIsMock() && !shipment.package?.measurementConfirmed)

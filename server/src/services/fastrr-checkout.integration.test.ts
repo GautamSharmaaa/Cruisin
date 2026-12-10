@@ -1,0 +1,168 @@
+import express from 'express';
+import mongoose, { Types } from 'mongoose';
+import request from 'supertest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { OrderModel } from '../models/order.model.js';
+import { CartModel } from '../models/cart.model.js';
+import { LogisticsJobModel } from '../models/logistics-job.model.js';
+import { FastrrCatalogIdModel } from '../models/fastrr-catalog-id.model.js';
+import { ProductModel } from '../models/product.model.js';
+import { SiteSettingsModel } from '../models/site-settings.model.js';
+import type { FastrrOrderDetails } from './fastrr-checkout-client.js';
+
+const provider = vi.hoisted(() => ({ fetchOrder: vi.fn(), createSession: vi.fn() }));
+vi.mock('./fastrr-checkout-client.js', async importOriginal => {
+  const original = await importOriginal<typeof import('./fastrr-checkout-client.js')>();
+  return { ...original, createFastrrCheckoutClient: () => provider };
+});
+
+const token = 'W'.repeat(43);
+Object.assign(process.env, {
+  APP_ENV: 'development', REDIS_URL: 'redis://127.0.0.1:6379',
+  RAZORPAY_KEY_ID: 'rzp_test_fastrr', RAZORPAY_KEY_SECRET: 'test',
+  JWT_ACCESS_SECRET: 'a'.repeat(32), JWT_REFRESH_SECRET: 'b'.repeat(32), SENDGRID_API_KEY: 'test',
+  FASTRR_WEBHOOK_TOKEN: token
+});
+
+const app = express();
+const users: Types.ObjectId[] = [];
+const orderIds: string[] = [];
+const address = { fullName: 'Test Buyer', phone: '9876543210', line1: 'Test street', city: 'New Delhi', state: 'Delhi', country: 'India', postalCode: '110001' };
+const providerAddress = { first_name: 'Test', last_name: 'Buyer', phone: '9876543210', line1: 'Test street', city: 'New Delhi', state: 'Delhi', country: 'India', pincode: '110001' };
+let OrderService: typeof import('./order.service.js').OrderService;
+let settings: typeof import('../config/env.js').env;
+
+beforeAll(async () => {
+  const { env } = await import('../config/env.js');
+  settings = env;
+  // Transport is mocked. Supply synthetic credentials after isolation validation.
+  Object.assign(env, { FASTRR_API_KEY: 'test', FASTRR_API_SECRET: 'test' });
+  const { fastrrWebhookRouter } = await import('../routes/v1/fastrr-checkout.routes.js');
+  const { errorHandler } = await import('../middleware/error.middleware.js');
+  ({ OrderService } = await import('./order.service.js'));
+  app.use(express.json());
+  app.use('/webhook', fastrrWebhookRouter);
+  app.use(errorHandler);
+  await mongoose.connect(process.env.MONGODB_URI!);
+  await Promise.all([OrderModel.init(), CartModel.init(), LogisticsJobModel.init(), ProductModel.init(), FastrrCatalogIdModel.init()]);
+});
+
+beforeEach(() => { provider.fetchOrder.mockReset(); provider.createSession.mockReset(); });
+
+afterAll(async () => {
+  if (mongoose.connection.readyState !== 1) return;
+  await Promise.all([
+    OrderModel.deleteMany({ user: { $in: users } }),
+    CartModel.deleteMany({ user: { $in: users } }),
+    LogisticsJobModel.deleteMany({ dedupeKey: { $in: orderIds.map(id => 'order-created:' + id) } })
+  ]);
+  await mongoose.disconnect();
+});
+
+async function fixture(cod = false) {
+  const user = new Types.ObjectId();
+  users.push(user);
+  const product = new Types.ObjectId();
+  const variant = new Types.ObjectId();
+  const fastrrOrderId = new Types.ObjectId().toString();
+  const cart = await CartModel.create({ user, version: 4, items: [{ product, variant, quantity: 1, price: 899 }], expiresAt: new Date(Date.now() + 60_000) });
+  const order = await OrderModel.create({
+    user, shippingAddress: address, billingAddress: address, paymentProvider: 'fastrr',
+    items: [{ product, variant, sku: 'TEST-F', quantity: 1, price: 899, title: 'Test item', image: '/test.webp' }],
+    fastrrOrderId, fastrrVariantIds: [85672123], fastrrToken: 'test-session-token', fastrrCartId: cart._id,
+    checkoutCartVersion: cart.version, stockReserved: true,
+    fastrrNextSyncAt: new Date(Date.now() + 300_000),
+    paymentMethod: cod ? 'cod' : 'fastrr', paymentMode: cod ? 'cod' : 'online',
+    subtotal: 899, tax: 42.81, shipping: 0, discount: 0, codFee: cod ? 49 : 0,
+    total: cod ? 948 : 899, amountDue: cod ? 948 : 899
+  });
+  await OrderModel.updateOne({ _id: order._id }, { $set: { updatedAt: new Date(Date.now() - 20_000) } }, { timestamps: false });
+  orderIds.push(order.id);
+  const details: FastrrOrderDetails = {
+    order_id: fastrrOrderId, status: 'SUCCESS', payment_type: cod ? 'CASH_ON_DELIVERY' : 'PREPAID',
+    payment_status: cod ? 'Pending' : 'Success', shipping_plan: 'Standard', shipping_charges: 0,
+    subtotal_price: 899, total_discount: 0, cod_charges: cod ? 49 : 0, total_amount_payable: order.total,
+    cart_data: { items: [{ variant_id: '85672123', quantity: 1 }] },
+    shipping_address: providerAddress, billing_address: providerAddress,
+    payments: cod ? [] : [{ txn_id: 'test-payment', amount_received: 899, payment_status: 'Success' }]
+  };
+  return { user, order, cart, details };
+}
+
+describe('Fastrr order webhooks and settlement', () => {
+  it('reserves the priced cart once and reuses the same checkout session', async () => {
+    const user = new Types.ObjectId();
+    users.push(user);
+    const variant = new Types.ObjectId();
+    const product = await ProductModel.create({
+      title: 'Fastrr test product', slug: 'fastrr-test-' + variant,
+      description: 'Test', richDescription: 'Test', category: new Types.ObjectId(), basePrice: 899,
+      variants: [{ _id: variant, sku: 'FASTRR-TEST-' + variant, size: 'M', color: 'Black', colorHex: '#000000', price: 899, stock: 5 }]
+    });
+    const original = { ...settings };
+    const id = new Types.ObjectId().toString();
+    const shippingSettings = vi.spyOn(SiteSettingsModel, 'findOne');
+    shippingSettings.mockReturnValue({ select: () => ({ lean: async () => ({ standardShippingRate: 0 }) }) } as never);
+    try {
+      Object.assign(settings, {
+        APP_ENV: 'production', FASTRR_CATALOG_ENABLED: true, FASTRR_CHECKOUT_ENABLED: true,
+        FASTRR_CHECKOUT_CUSTOMER_IDS: String(user), FASTRR_SHIPMENT_OWNER: 'cruisin', CLIENT_URL: 'https://cruisin.example'
+      });
+      await CartModel.create({ user, version: 4, expiresAt: new Date(Date.now() + 60_000), items: [{ product: product._id, variant, price: 1, quantity: 2 }] });
+      provider.createSession.mockResolvedValue({ token: 'test-token', expires_at: new Date(Date.now() + 60_000).toISOString(), data: { order_id: id } });
+      const input = {
+        shippingAddress: address, billingAddress: address, expectedCartVersion: 4,
+        paymentMethod: 'razorpay' as const, paymentMode: 'online' as const, idempotencyKey: 'fastrr-test-attempt'
+      };
+      const first = await OrderService.startFastrr(String(user), input);
+      const again = await OrderService.startFastrr(String(user), input);
+      expect(first).toEqual({ orderId: expect.any(String), state: 'pending', token: 'test-token' });
+      expect(again).toEqual(first);
+      expect(provider.createSession).toHaveBeenCalledTimes(1);
+      expect(await OrderModel.findById(first.orderId).lean()).toMatchObject({ subtotal: 1798, stockReserved: true });
+      expect((await ProductModel.findById(product._id).lean())?.variants[0]?.stock).toBe(3);
+      await expect(OrderService.startFastrr(String(user), { ...input, idempotencyKey: 'another-attempt' })).rejects.toMatchObject({ statusCode: 409 });
+    } finally {
+      Object.assign(settings, original);
+      shippingSettings.mockRestore();
+      await ProductModel.deleteOne({ _id: product._id });
+      await FastrrCatalogIdModel.deleteOne({ _id: 'variant:' + variant });
+    }
+  });
+
+  it('rejects unauthenticated callbacks and reconciles duplicate notifications exactly once', async () => {
+    const { order, cart, details } = await fixture();
+    const event = { order_id: details.order_id, payment_status: 'Failed', total_amount_payable: 1 };
+    await request(app).post('/webhook/orders').send(event).expect(401);
+    await request(app).post('/webhook/orders').set('x-fastrr-webhook-token', token).send(event).expect(200);
+    await request(app).post('/webhook/orders').set('x-fastrr-webhook-token', token).send(event).expect(200);
+    provider.fetchOrder.mockResolvedValue(details);
+    const processed = await Promise.all([OrderService.processFastrrCheckout(), OrderService.processFastrrCheckout()]);
+    expect(processed.filter(Boolean)).toHaveLength(1);
+    await OrderService.finalizeFastrr(order.id, details);
+    expect(provider.fetchOrder).toHaveBeenCalledExactlyOnceWith(details.order_id);
+    const stored = await OrderModel.findById(order.id).select('+fastrrToken').lean();
+    expect(stored).toMatchObject({ orderStatus: 'confirmed', paymentStatus: 'paid', amountPaid: 899, amountDue: 0 });
+    expect(stored?.fastrrToken).toBeUndefined();
+    expect(stored?.paymentAttempts).toHaveLength(1);
+    expect(await LogisticsJobModel.countDocuments({ dedupeKey: 'order-created:' + order.id })).toBe(1);
+    expect(await CartModel.exists({ _id: cart._id })).toBeNull();
+  });
+
+  it('records COD as outstanding and keeps a cart changed after checkout started', async () => {
+    const { order, cart, details } = await fixture(true);
+    await CartModel.updateOne({ _id: cart._id }, { $inc: { version: 1 } });
+    await OrderService.finalizeFastrr(order.id, details);
+    expect(await OrderModel.findById(order.id).lean()).toMatchObject({ orderStatus: 'placed', paymentStatus: 'cod_pending', amountPaid: 0, amountDue: 948 });
+    expect(await CartModel.exists({ _id: cart._id })).not.toBeNull();
+  });
+
+  it('holds mismatched captures for review and restricts status to the order owner', async () => {
+    const { order, user, details } = await fixture();
+    await OrderService.finalizeFastrr(order.id, { ...details, total_amount_payable: 99 });
+    expect(await OrderService.fastrrOrderStatus(String(user), order.id)).toEqual({ orderId: order.id, state: 'review' });
+    await expect(OrderService.fastrrOrderStatus(new Types.ObjectId().toString(), order.id)).rejects.toMatchObject({ statusCode: 404 });
+    expect(await OrderModel.findById(order.id).lean()).toMatchObject({ orderStatus: 'pending', paymentStatus: 'pending', fastrrReview: true });
+    expect(await LogisticsJobModel.exists({ dedupeKey: 'order-created:' + order.id })).toBeNull();
+  });
+});

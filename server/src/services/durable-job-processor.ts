@@ -2,6 +2,7 @@
 import { LogisticsJobService } from './logistics/logistics-job.service.js';
 import { processAdminAlerts } from './admin-alert.service.js';
 import { logger } from '../utils/logger.js';
+import { env } from '../config/env.js';
 
 export const startDurableJobProcessor = (pollMilliseconds = 1_000): (() => void) => {
   let running = false;
@@ -24,8 +25,17 @@ export const startDurableJobProcessor = (pollMilliseconds = 1_000): (() => void)
     void processAdminAlerts().catch(() => logger.error("Admin WhatsApp alert job failed")).finally(() => { alertRunning = false; });
   }, 15_000);
   alerts.unref();
+  let fastrrRunning = false;
+  const fastrr = env.FASTRR_API_KEY && env.FASTRR_API_SECRET ? setInterval(() => {
+    if (stopped || fastrrRunning) return;
+    fastrrRunning = true;
+    void import('./order.service.js').then(async ({ OrderService }) => {
+      for (let count = 0; !stopped && count < 4 && await OrderService.processFastrrCheckout(); count++) { /* drain due attempts */ }
+    }).catch(() => logger.error('Fastrr order reconciliation failed')).finally(() => { fastrrRunning = false; });
+  }, 10_000) : undefined;
+  fastrr?.unref();
   const timer = setInterval(() => { void tick(); }, pollMilliseconds);
   timer.unref();
   void tick();
-  return () => { stopped = true; clearInterval(timer); clearInterval(alerts); };
+  return () => { stopped = true; clearInterval(timer); clearInterval(alerts); if (fastrr) clearInterval(fastrr); };
 };

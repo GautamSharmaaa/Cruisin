@@ -21,6 +21,16 @@ export const COPY = {
     completePayment: 'Complete Payment',
     creatingOrder: 'Creating your order…',
     openingPayment: 'Opening secure payment…',
+    fastrr: {
+      continue: 'Continue with Fastrr',
+      opening: 'Opening Fastrr checkout…',
+      unavailable: 'Fastrr checkout could not open. Try again or use standard checkout if available.',
+      waiting: 'Waiting for Fastrr to confirm your order.',
+      review: 'Your order needs a payment check. Please contact Cruisin support before trying to pay again.',
+      expired: 'This checkout has ended. You can return to your bag.',
+      checkStatus: 'Check order status',
+      returnToBag: 'Return to bag'
+    },
     success: 'Order Confirmed',
     onlineConfirmed: 'Payment confirmed.',
     codConfirmed: 'Order placed — {amount} is due on delivery.',

@@ -6,7 +6,7 @@ import { motion } from 'framer-motion';
 import { Check, MapPin } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import type { z } from 'zod';
@@ -23,7 +23,7 @@ import { Button } from '@/components/ui/button';
 import { CUSTOMER_ACCESS } from '@/constants/customer-access';
 import { COPY } from '@/constants/copy';
 import { ROUTES } from '@/constants/routes';
-import { clearCheckoutAttempt, useCheckout } from '@/hooks/useCheckout';
+import { clearCheckoutAttempt, useCheckout, useFastrrCheckout } from '@/hooks/useCheckout';
 import { useAddressBook } from '@/hooks/useAccount';
 import { useSiteSettings } from '@/hooks/useMerchandising';
 import { useCartRecommendations } from '@/hooks/useCartRecommendations';
@@ -33,6 +33,7 @@ import { api } from '@/lib/api';
 import { taxInclusiveCheckoutTotals } from '@/lib/checkout-totals';
 import { combinedCartDiscount, recommendationBundleDiscount } from '@/lib/bundle-discount';
 import { checkoutPaymentSessionIssue } from '@/lib/checkout-payment';
+import { loadFastrr } from '@/lib/fastrr';
 import { isCustomerVisibleProduct } from '@/lib/customer-state';
 import { useMarketingConsentId } from '@/lib/meta-consent';
 import { clearMetaCheckoutAttempt, getOrCreateCheckoutEventId, trackCheckoutPaymentSelected, trackCheckoutStarted } from '@/lib/meta-ecommerce';
@@ -57,6 +58,13 @@ export default function CheckoutPage(): ReactNode {
   const user = useAuthStore((state) => state.user);
   const isAuthInitialized = useAuthStore((state) => state.isInitialized);
   const assisted = useAuthStore((state) => state.assistedUntil !== null);
+  const fastrr = useFastrrCheckout();
+  const fastrrConfig = useQuery({
+    queryKey: ['fastrr', 'checkout', user?.id],
+    enabled: Boolean(user) && !assisted,
+    queryFn: async () => (await api.get<ApiEnvelope<{ enabled: boolean }>>('/fastrr/checkout/config')).data.data,
+    retry: false
+  });
   const marketingConsent = useMarketingConsentId();
   const siteSettings = useSiteSettings();
   const addressBook = useAddressBook(Boolean(user));
@@ -66,6 +74,10 @@ export default function CheckoutPage(): ReactNode {
   const [selectedAddressId, setSelectedAddressId] = useState('');
   const [addressSheetOpen, setAddressSheetOpen] = useState(false);
   const [addressConfirmation, setAddressConfirmation] = useState(false);
+  useEffect(() => {
+    const settings = new URLSearchParams(window.location.search);
+    if (!assisted && settings.get('fastrr') === '1' && settings.get('method') === 'cod') setValue('paymentMethod', 'cod');
+  }, [assisted, setValue]);
   const selectedShipping = watch('shippingMethod');
   const selectedPayment = watch('paymentMethod');
   const postcode = watch('postalCode') ?? '';
@@ -88,6 +100,7 @@ export default function CheckoutPage(): ReactNode {
   const orderTotal = taxInclusiveCheckoutTotals(subtotal, automaticDiscounts.totalDiscount, shipping + codFee).total;
   const selectedAddress = addresses.find((address) => address._id === selectedAddressId) ?? addresses.find((address) => address.isDefault) ?? addresses[0];
   const [paymentMessage, setPaymentMessage] = useState('');
+  const [fastrrStatusPath, setFastrrStatusPath] = useState('');
   const applyAddress = (address: AddressBookEntry, confirm = false): void => {
     setSelectedAddressId(address._id);
     setValue('fullName', address.fullName);
@@ -180,7 +193,37 @@ export default function CheckoutPage(): ReactNode {
     });
     razorpay.open();
   };
-  const onSubmit = (data: CheckoutForm): void => { if (!user) return; setPaymentMessage(''); const address = { fullName: data.fullName, phone: data.phone, line1: data.line1, line2: data.line2, city: data.city, state: data.state, postalCode: data.postalCode, country: data.country }; const paymentMode = data.paymentMethod === 'cod' ? 'cod' : data.paymentMethod === 'partial' ? 'partial' : 'online'; const metaInput = { items: visibleCartItems, value: orderTotal }; const metaEventId = getOrCreateCheckoutEventId(metaInput); checkout.mutate({ shippingAddress: address, billingAddress: address, paymentMethod: 'razorpay', paymentMode, shippingMethod: data.shippingMethod, logisticsQuoteId: logisticsQuote.data?.quoteId, metaEventId }, { onSuccess: (result) => { trackCheckoutPaymentSelected(metaInput, paymentMode === 'partial' ? 'online_partial' : paymentMode); const id = getOrderId(result.order); if (paymentMode === 'cod') { finish(result.order, 'success'); return; } const issue = checkoutPaymentSessionIssue(result, orderTotal, paymentMode); if (issue) { clearCheckoutAttempt(); setPaymentMessage(issue); return; } if (!result.payment?.id) { clearCheckoutAttempt(); setPaymentMessage('A payment session could not be created. Please retry.'); return; } void openRazorpay(id, result.payment.id, result.amountToPay, data).catch((error: unknown) => setPaymentMessage(error instanceof Error ? error.message : 'Secure checkout could not be opened.')); } }); };
+  const onSubmit = (data: CheckoutForm): void => { if (!user || fastrrStatusPath || fastrr.isPending) return; setPaymentMessage(''); const address = { fullName: data.fullName, phone: data.phone, line1: data.line1, line2: data.line2, city: data.city, state: data.state, postalCode: data.postalCode, country: data.country }; const paymentMode = data.paymentMethod === 'cod' ? 'cod' : data.paymentMethod === 'partial' ? 'partial' : 'online'; const metaInput = { items: visibleCartItems, value: orderTotal }; const metaEventId = getOrCreateCheckoutEventId(metaInput); checkout.mutate({ shippingAddress: address, billingAddress: address, paymentMethod: 'razorpay', paymentMode, shippingMethod: data.shippingMethod, logisticsQuoteId: logisticsQuote.data?.quoteId, metaEventId }, { onSuccess: (result) => { trackCheckoutPaymentSelected(metaInput, paymentMode === 'partial' ? 'online_partial' : paymentMode); const id = getOrderId(result.order); if (paymentMode === 'cod') { finish(result.order, 'success'); return; } const issue = checkoutPaymentSessionIssue(result, orderTotal, paymentMode); if (issue) { clearCheckoutAttempt(); setPaymentMessage(issue); return; } if (!result.payment?.id) { clearCheckoutAttempt(); setPaymentMessage('A payment session could not be created. Please retry.'); return; } void openRazorpay(id, result.payment.id, result.amountToPay, data).catch((error: unknown) => setPaymentMessage(error instanceof Error ? error.message : 'Secure checkout could not be opened.')); } }); };
+  const startFastrr = (event: MouseEvent<HTMLButtonElement>): void => {
+    if (new URLSearchParams(window.location.search).get('fastrr') !== '1') {
+      // A full navigation applies the Fastrr CSP before loading its SDK.
+      window.location.assign(ROUTES.checkout + '?fastrr=1&method=' + (selectedPayment === 'cod' ? 'cod' : 'online'));
+      return;
+    }
+    const nativeEvent = event.nativeEvent;
+    void handleSubmit(async data => {
+      if (assisted || !fastrrConfig.data?.enabled || data.paymentMethod === 'partial') return;
+      setPaymentMessage('');
+      try {
+        const sdk = await loadFastrr();
+        const { fullName, phone, line1, line2, city, state, postalCode, country } = data;
+        const address = { fullName, phone, line1, line2, city, state, postalCode, country };
+        const cod = data.paymentMethod === 'cod';
+        const result = await fastrr.mutateAsync({
+          shippingAddress: address, billingAddress: address, paymentMethod: cod ? 'cod' : 'razorpay',
+          paymentMode: cod ? 'cod' : 'online', shippingMethod: data.shippingMethod,
+          logisticsQuoteId: logisticsQuote.data?.quoteId, metaEventId: getOrCreateCheckoutEventId({ items: visibleCartItems, value: orderTotal })
+        });
+        const status = new URL('/checkout/fastrr', window.location.origin);
+        status.searchParams.set('order', result.orderId);
+        if (!result.token) { router.push(status.pathname + status.search); return; }
+        setFastrrStatusPath(status.pathname + status.search);
+        sdk.addToCart(nativeEvent, result.token, { fallbackUrl: status.toString() });
+      } catch (error) {
+        setPaymentMessage(error instanceof Error ? error.message : COPY.checkout.fastrr.unavailable);
+      }
+    })();
+  };
   if (!isAuthInitialized) return <main className="min-h-dvh px-6 py-32 lg:px-20" aria-busy="true"><section className="mx-auto max-w-2xl border border-border bg-background-elevated p-8 shadow-lg"><p className="font-accent text-xs uppercase tracking-[0.16em] text-accent-gold">Private checkout</p><div className="mt-6 h-12 max-w-md animate-shimmer bg-[linear-gradient(90deg,var(--bg-elevated),var(--bg-overlay),var(--bg-elevated))] bg-[length:200%_100%]" /><p className="mt-6 text-sm text-text-secondary" aria-live="polite">{COPY.auth.checkingSession}</p></section></main>;
   if (!user) { const login = ROUTES.login + '?redirect=' + encodeURIComponent(ROUTES.checkout); return <main className="px-6 py-32 lg:px-20"><section className="mx-auto max-w-2xl border border-border bg-background-elevated p-8 text-center shadow-lg"><p className="font-accent text-xs uppercase tracking-[0.16em] text-accent-gold">{COPY.auth.privateAccess}</p><h1 className="mt-4 font-display text-4xl text-text-primary">{COPY.auth.prompts.checkout.title}</h1><p className="mx-auto mt-4 max-w-lg text-sm leading-6 text-text-secondary">{COPY.auth.prompts.checkout.body}</p><div className="mt-8 grid gap-3"><button type="button" onClick={() => openMobileAuth({ next: ROUTES.checkout })} className={(compactAuth?'inline-flex':'hidden')+' h-12 items-center justify-center bg-accent-gold px-5 text-xs uppercase tracking-[0.1em] text-text-inverse'}>{COPY.auth.whatsapp.continue}</button><Link href={login} className={(compactAuth?'hidden':'inline-flex')+' h-12 items-center justify-center bg-accent-gold px-5 text-xs uppercase tracking-[0.1em] text-text-inverse'}>{COPY.auth.whatsapp.continue}</Link><button type="button" onClick={() => openMobileAuth({ next: ROUTES.checkout, method: 'alternative' })} className={(compactAuth?'inline-flex':'hidden')+' h-12 items-center justify-center border border-border px-5 text-xs uppercase tracking-[0.1em] text-text-primary'}>{COPY.auth.whatsapp.useAlternatives}</button><Link href={login + '&method=alternative'} className={(compactAuth?'hidden':'inline-flex')+' h-12 items-center justify-center border border-border px-5 text-xs uppercase tracking-[0.1em] text-text-primary'}>{COPY.auth.whatsapp.useAlternatives}</Link></div><Link href={ROUTES.shop} className="mt-5 inline-flex text-xs uppercase tracking-[0.1em] text-text-secondary hover:text-text-primary">{COPY.auth.prompts.checkout.dismiss}</Link></section></main>; }
   const changePayment = (value: 'razorpay' | 'cod' | 'partial'): void => {
@@ -203,7 +246,7 @@ export default function CheckoutPage(): ReactNode {
   const quoteMatchesCart = logisticsQuote.data?.cartVersion === cartVersion;
   const assistedCodAvailable = Boolean(paymentConfig.data?.codEnabled && orderTotal <= paymentConfig.data.maxCodOrderValue);
   const checkoutBusy = (assisted && (!assistedCodAvailable || selectedPayment !== 'cod'))
-    || checkout.isPending
+    || checkout.isPending || fastrr.isPending || Boolean(fastrrStatusPath)
     || paymentConfig.isLoading
     || siteSettings.isLoading
     || logisticsQuote.isFetching
@@ -246,6 +289,12 @@ export default function CheckoutPage(): ReactNode {
           </section>
           {checkout.error || paymentMessage ? <p className="mx-5 text-sm text-danger md:mx-0" aria-live="polite">{paymentMessage || checkout.error?.message}</p> : null}
           <section className="hidden md:block"><Button type="button" onClick={handleSubmit(onSubmit)} className="h-12 w-full text-xs font-semibold tracking-[0.14em]" disabled={!selectedAddress || checkoutBusy}>{selectedAddress ? checkout.isPending ? pendingSubmitLabel : submitLabel : 'Add delivery address first'}</Button></section>
+          {!assisted && fastrrConfig.data?.enabled && selectedPayment !== 'partial' && selectedAddress ? <section className="px-5 py-4 md:p-0">
+            <Button type="button" onClick={startFastrr} disabled={checkoutBusy} className="h-12 w-full">
+              {fastrr.isPending ? COPY.checkout.fastrr.opening : COPY.checkout.fastrr.continue}
+            </Button>
+            {fastrrStatusPath ? <Link href={fastrrStatusPath} className="mt-3 inline-flex text-sm text-accent-gold">{COPY.checkout.fastrr.checkStatus}</Link> : null}
+          </section> : null}
         </motion.div>
         <motion.div variants={cinematicPanel} className="hidden lg:block"><OrderSummary shippingMethod={selectedShipping} shippingSettings={siteSettings.data} shippingAmountOverride={shipping} codFee={codFee} /></motion.div>
       </div>

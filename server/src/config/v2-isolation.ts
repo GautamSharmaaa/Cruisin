@@ -32,6 +32,7 @@ export const assertV2Isolation = (value: Environment): void => {
   for (const key of ['SHIPROCKET_API_EMAIL', 'SHIPROCKET_API_PASSWORD', 'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'GOOGLE_CLIENT_ID', 'SENTRY_DSN'] as const) if (value[key]) reject(`${key} must be absent`);
   for (const key of ['SHIPROCKET_ALLOW_LIVE_READS', 'SHIPROCKET_ALLOW_LIVE_DOCUMENTS', 'SHIPROCKET_ALLOW_LIVE_MUTATIONS', 'SHIPROCKET_AUTO_CREATE_ORDER', 'SHIPROCKET_AUTO_CREATE_COD_ORDER', 'SHIPROCKET_AUTO_ASSIGN_AWB', 'SHIPROCKET_AUTO_SCHEDULE_PICKUP', 'LOGISTICS_WORKER_ENABLED', 'LOGISTICS_EMAIL_NOTIFICATIONS_ENABLED', 'LOGISTICS_SMS_NOTIFICATIONS_ENABLED', 'LOGISTICS_WHATSAPP_NOTIFICATIONS_ENABLED', 'RAZORPAYX_ENABLED'] as const) if (value[key] === 'true') reject(`${key} is disabled`);
   if (value.SHIPROCKET_MODE && value.SHIPROCKET_MODE !== 'mock') reject('Shiprocket must use mock mode');
+  if (value.FASTRR_CHECKOUT_ENABLED === 'true' || value.FASTRR_API_KEY || value.FASTRR_API_SECRET) reject('Live Fastrr is disabled outside production');
 };
 
 const PRODUCTION_MONGO_HOST_HASH = '1ac8004dd4b8e53584a9db0afd71f248223afff7ffff5a0b52c596e0b71c85bc';

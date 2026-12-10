@@ -18,9 +18,14 @@ const securityHeaders = [
   { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.razorpay.com")' }
 ];
 
+const checkoutCsp = securityHeaders[0].value
+  .replace('https://connect.facebook.net;', 'https://connect.facebook.net https://checkout-ui.shiprocket.com https://events.pickrr.com;')
+  .replace("style-src 'self' 'unsafe-inline' https://accounts.google.com;", "style-src 'self' 'unsafe-inline' https://accounts.google.com https://checkout-ui.shiprocket.com;")
+  .replace('connect-src ', 'connect-src https://checkout-api.shiprocket.com https://events.pickrr.com https://uptime2.fastrr.com ')
+  .replace('frame-src ', 'frame-src https://checkout-ui.shiprocket.com https://fastrr-boost-ui.pickrr.com ');
 const nextConfig: NextConfig = {
   transpilePackages: ['@cruisin/ui'],
-  async headers() { return [{ source: '/(.*)', headers: securityHeaders }, {source:'/cms-preview/:path*',headers:[{key:'Content-Security-Policy',value:securityHeaders[0].value.replace("frame-ancestors 'self'",`frame-ancestors 'self' ${cmsAdminOrigin}`)},{key:'Cache-Control',value:'private, no-store'},{key:'Referrer-Policy',value:'no-referrer'},{key:'X-Robots-Tag',value:'noindex, nofollow'}]}]; },
+  async headers() { return [{ source: '/(.*)', headers: securityHeaders }, {source:'/cms-preview/:path*',headers:[{key:'Content-Security-Policy',value:securityHeaders[0].value.replace("frame-ancestors 'self'",`frame-ancestors 'self' ${cmsAdminOrigin}`)},{key:'Cache-Control',value:'private, no-store'},{key:'Referrer-Policy',value:'no-referrer'},{key:'X-Robots-Tag',value:'noindex, nofollow'}]}, { source: '/checkout', headers: [{ key: 'Content-Security-Policy', value: checkoutCsp }, { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.razorpay.com" "https://checkout-ui.shiprocket.com" "https://fastrr-boost-ui.pickrr.com")' }] }]; },
   async redirects() {
     return [{
       source: '/:path*',

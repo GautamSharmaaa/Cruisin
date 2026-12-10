@@ -24,9 +24,12 @@ import { promotionExperienceAdminRouter, promotionExperienceRouter } from './pro
 import { metaRouter } from './meta.routes.js';
 import { storefrontActivityRouter } from './storefront-activity.routes.js';
 import { fastrrCatalogRouter } from './fastrr-catalog.routes.js';
+import { fastrrCheckoutRouter, fastrrWebhookRouter } from './fastrr-checkout.routes.js';
 
 export const v1Router = Router();
 v1Router.use('/fastrr/catalog', fastrrCatalogRouter);
+v1Router.use('/fastrr/checkout', fastrrCheckoutRouter);
+v1Router.use('/webhooks/fastrr', fastrrWebhookRouter);
 v1Router.use('/admin/operations', operationsAdminRouter);
 v1Router.use('/employee', employeeRouter);
 v1Router.use('/media', publicMediaRouter);

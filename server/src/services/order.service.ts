@@ -34,6 +34,9 @@ import { InvoiceService } from './invoice.service.js';
 import { ReturnRefundReconciliationService } from './return-refund-reconciliation.service.js';
 import { canQueueMeta, metaPurchaseReceipt, type MetaOrderAttribution } from './meta-attribution.js';
 import { isMetaPurchaseConfirmed } from '@cruisin/contracts/meta-commerce';
+import { FastrrCatalogService } from './fastrr-catalog.service.js';
+import { createFastrrCheckoutClient, type FastrrOrderDetails } from './fastrr-checkout-client.js';
+import { verifyFastrrOrder } from './fastrr-order-verification.js';
 
 type AddressInput = Record<string, unknown>;
 export type CheckoutInput = { shippingAddress: AddressInput; billingAddress: AddressInput; paymentMethod: PaymentMethod; paymentMode?: CheckoutPaymentMode; shippingMethod?: ShippingMethod; logisticsQuoteId?: string; couponCode?: string; expectedCartVersion?: number; idempotencyKey: string; metaEventId?: string; metaAttribution?: MetaOrderAttribution };
@@ -52,6 +55,37 @@ const reconcileReturnRefundSafely = async (orderId: string): Promise<void> => {
   }
 };
 const onlineReservationTtlMs = 15 * 60_000;
+const fastrrPrivateFields = '+fastrrOrderId +fastrrToken +fastrrVariantIds +fastrrSessionExpiresAt +fastrrCartId';
+const fastrrGraceMs = 60 * 60_000;
+const fastrrClient = () => {
+  if (!env.FASTRR_API_KEY || !env.FASTRR_API_SECRET) throw new ApiError(503, 'Fastrr is unavailable');
+  return createFastrrCheckoutClient({ apiKey: env.FASTRR_API_KEY, apiSecret: env.FASTRR_API_SECRET });
+};
+
+export const canStartFastrrCheckout = (userId: string): boolean => Boolean(
+  env.APP_ENV === 'production' && env.FASTRR_CHECKOUT_ENABLED && env.FASTRR_CATALOG_ENABLED && env.FASTRR_SHIPMENT_OWNER === 'cruisin' &&
+  env.FASTRR_API_KEY && env.FASTRR_API_SECRET && env.FASTRR_WEBHOOK_TOKEN && env.CLIENT_URL.startsWith('https://') &&
+  env.FASTRR_CHECKOUT_CUSTOMER_IDS.split(',').includes(userId) && userId
+);
+
+const fastrrStatus = (order: { _id: unknown; paymentStatus: string; fastrrReview?: boolean | null; orderStatus: string }) => ({
+  orderId: String(order._id),
+  state: order.fastrrReview ? 'review' as const
+    : ['failed', 'cancelled'].includes(order.paymentStatus) ? 'expired' as const
+    : order.orderStatus !== 'pending' ? 'confirmed' as const
+    : 'pending' as const
+});
+const fastrrSessionResponse = (order: Parameters<typeof fastrrStatus>[0] & {
+  fastrrSessionExpiresAt?: Date | null;
+  fastrrToken?: string | null;
+}) => {
+  const status = fastrrStatus(order);
+  return {
+    ...status,
+    token: status.state === 'pending' && order.fastrrSessionExpiresAt && order.fastrrSessionExpiresAt > new Date()
+      ? order.fastrrToken ?? undefined : undefined
+  };
+};
 const checkoutRequestHash = (input: CheckoutInput, legacyMetaEventId?: string | null): string => crypto.createHash('sha256').update(JSON.stringify({
   shippingAddress: input.shippingAddress,
   billingAddress: input.billingAddress,
@@ -330,6 +364,7 @@ const resolveExistingCheckout = async (
   input: CheckoutInput,
   initial: ExistingCheckoutOrder
 ): Promise<ReturnType<typeof existingCheckoutResult>> => {
+  if (initial.paymentProvider === 'fastrr') throw new ApiError(409, 'Resume your Fastrr checkout to check this payment.');
   validateExistingAttempt(initial, input);
   if (initial.paymentMode !== 'cod' && ['failed', 'cancelled'].includes(initial.paymentStatus ?? '')) {
     throw terminalCheckoutAttemptError('The previous payment session did not start. Retry checkout to create a new attempt.');
@@ -507,8 +542,19 @@ const cartVersionFilter = (version: number): Record<string, unknown> => version 
   ? { $or: [{ version: 0 }, { version: { $exists: false } }] }
   : { version };
 
-const assertCartUnchangedInTransaction = async (cart: { _id: unknown; version?: number | null }, session?: ClientSession): Promise<void> => {
+const assertCartUnchangedInTransaction = async (cart: { _id: unknown; version?: number | null }, session?: ClientSession, userId?: string, fastrr = false): Promise<void> => {
   if (!session) return;
+  if (userId) {
+    // Serialize the reservation check across Fastrr and native checkout.
+    const locked = await CartModel.updateOne({ _id: cart._id, ...cartVersionFilter(cart.version ?? 0) }, { $inc: { checkoutFence: 1 } }, { session });
+    if (!locked.matchedCount) throw new ApiError(409, 'Your bag changed while checkout was being prepared');
+    const pending = await OrderModel.exists({
+      user: userId, paymentStatus: { $in: ['pending', 'authorized'] }, orderStatus: 'pending',
+      stockReserved: true, ...(fastrr ? {} : { paymentProvider: 'fastrr' })
+    }).session(session);
+    if (pending) throw new ApiError(409, 'You have a checkout in progress. Check its status before starting another.');
+    return;
+  }
   const query = CartModel.findOne({ _id: cart._id, ...cartVersionFilter(cart.version ?? 0) }).select('_id');
   query.session(session);
   if (!await query.lean()) throw new ApiError(409, 'Your bag changed while checkout was being prepared');
@@ -689,6 +735,191 @@ const completeOnlinePayment = async (orderId: string, paymentId: string, note: s
 };
 
 export const OrderService = {
+  async startFastrr(userId: string, input: CheckoutInput) {
+    if (!canStartFastrrCheckout(userId)) throw new ApiError(404, 'Fastrr checkout is unavailable');
+    if (input.paymentMode === 'partial') throw new ApiError(400, 'Use regular checkout for an advance payment');
+    const existing = await OrderModel.findOne({ user: userId, checkoutIdempotencyKey: input.idempotencyKey }).select(fastrrPrivateFields);
+    if (existing) {
+      if (existing.paymentProvider !== 'fastrr') throw new ApiError(409, 'This attempt belongs to regular checkout');
+      validateExistingAttempt(existing, input);
+      return fastrrSessionResponse(existing);
+    }
+
+    const client = fastrrClient();
+    const cod = input.paymentMode === 'cod';
+    const { cart, items, coupon, settings, subtotal, couponDiscount, bundleDiscount, bundleSaving, discount, logisticsQuote, shippingMethod, shipping } =
+      await prepareCheckout(userId, input, cod ? 'cod' : 'prepaid');
+    const codFee = cod ? money(settings.codFee ?? 49) : 0;
+    const total = money(subtotal - discount + shipping + codFee);
+    if (total <= 0 || (cod && (!settings.codCheckoutEnabled || total > env.MAX_COD_ORDER_VALUE))) {
+      throw new ApiError(400, 'This order is unavailable for the selected checkout method');
+    }
+    const variantIds = await FastrrCatalogService.checkoutVariantIds(items.map(item => String(item.variant)));
+    const providerItems = items.map((item, i) => ({ variantId: variantIds[i]!, quantity: item.quantity }));
+    const orderId = new Types.ObjectId();
+    const firstCheck = new Date(Date.now() + fastrrGraceMs);
+    try {
+      await withMongoTransaction(async session => {
+        await assertCartUnchangedInTransaction(cart, session, userId, true);
+        await reserveInventory(items, session, String(orderId));
+        if (coupon) await reserveCouponRedemption({ customerId: userId, coupon, orderId, status: 'reserved', session });
+        await createOrderRecord({
+          _id: orderId, orderNumber: orderNumber(), user: userId, items,
+          checkoutIdempotencyKey: input.idempotencyKey, checkoutRequestHash: checkoutRequestHash(input),
+          checkoutCartVersion: cart.version ?? 0, fastrrCartId: cart._id, fastrrVariantIds: variantIds, fastrrNextSyncAt: firstCheck,
+          metaCheckoutEventId: input.metaEventId, metaAttribution: input.metaAttribution,
+          shippingAddress: input.shippingAddress, billingAddress: input.billingAddress, shippingMethod,
+          logisticsQuoteId: logisticsQuote?.quoteId, stockReserved: true, paymentProvider: 'fastrr',
+          paymentMethod: cod ? 'cod' : 'fastrr', paymentMode: cod ? 'cod' : 'online',
+          subtotal, discount, couponDiscount, bundleDiscount, bundleDiscountLabel: bundleSaving.label,
+          tax: includedGstAmount(subtotal - discount), shipping, codFee, total, amountPaid: 0, amountDue: total,
+          couponCode: coupon?.code,
+          timeline: [{ status: 'pending', timestamp: new Date(), note: 'Waiting for Fastrr checkout' }]
+        }, session);
+        if (logisticsQuote) await LogisticsQuoteService.consume(logisticsQuote.quoteId, session);
+        return true;
+      });
+    } catch (error) {
+      const duplicate = await OrderModel.exists({ user: userId, checkoutIdempotencyKey: input.idempotencyKey, paymentProvider: 'fastrr' });
+      if (duplicate) return await this.existingFastrrAttempt(userId, input);
+      throw error;
+    }
+    const redirect = new URL('/checkout/fastrr', env.CLIENT_URL);
+    redirect.searchParams.set('order', String(orderId));
+    try {
+      const session = await client.createSession({
+        items: providerItems, merchantReference: String(orderId), redirectUrl: redirect.toString(),
+        discount: discount > 0 ? { amount: discount, couponCode: coupon?.code ?? 'CRUISINBUNDLE' } : undefined
+      });
+      const expires = new Date(session.expires_at);
+      if (expires <= new Date()) throw new ApiError(502, 'Fastrr returned an expired checkout session');
+      const stored = await OrderModel.updateOne({ _id: orderId, paymentStatus: 'pending', stockReserved: true }, {
+        $set: {
+          fastrrOrderId: session.data.order_id, fastrrToken: session.token,
+          fastrrSessionExpiresAt: expires, fastrrNextSyncAt: new Date(Date.now() + 30_000)
+        }
+      });
+      if (!stored.matchedCount) throw new ApiError(409, 'Checkout is no longer available');
+      return { orderId: String(orderId), state: 'pending' as const, token: session.token };
+    } catch {
+      // No token has been returned to the customer yet.
+      await releaseActiveReservation(String(orderId), 'cancelled', 'Fastrr checkout could not open; stock released');
+      await OrderModel.updateOne({ _id: orderId }, { $unset: { fastrrNextSyncAt: 1, fastrrToken: 1 } });
+      return { orderId: String(orderId), state: 'expired' as const, token: undefined };
+    }
+  },
+
+  async existingFastrrAttempt(userId: string, input: CheckoutInput) {
+    const order = await OrderModel.findOne({ user: userId, checkoutIdempotencyKey: input.idempotencyKey, paymentProvider: 'fastrr' }).select(fastrrPrivateFields);
+    if (!order) throw new ApiError(404, 'Checkout not found');
+    validateExistingAttempt(order, input);
+    return fastrrSessionResponse(order);
+  },
+
+  async fastrrOrderStatus(userId: string, orderId: string) {
+    const order = await OrderModel.findOne({ _id: orderId, user: userId, paymentProvider: 'fastrr' });
+    if (!order) throw new ApiError(404, 'Checkout not found');
+    const status = fastrrStatus(order);
+    if (status.state === 'pending') {
+      await OrderModel.updateOne({
+        _id: order._id, fastrrOrderId: { $exists: true }, orderStatus: 'pending', paymentStatus: 'pending',
+        fastrrReview: { $ne: true }, updatedAt: { $lt: new Date(Date.now() - 20_000) }
+      }, { $min: { fastrrNextSyncAt: new Date() } });
+    }
+    return status;
+  },
+
+  async queueFastrrVerification(providerOrderId: string) {
+    await OrderModel.updateOne({
+      fastrrOrderId: providerOrderId, paymentProvider: 'fastrr', orderStatus: { $in: ['pending', 'cancelled'] },
+      fastrrReview: { $ne: true }, updatedAt: { $lt: new Date(Date.now() - 10_000) }
+    }, { $min: { fastrrNextSyncAt: new Date() } });
+  },
+
+  async processFastrrCheckout(): Promise<boolean> {
+    const now = new Date();
+    const order = await OrderModel.findOneAndUpdate(
+      { paymentProvider: 'fastrr', fastrrReview: { $ne: true }, fastrrNextSyncAt: { $lte: now } },
+      { $set: { fastrrNextSyncAt: new Date(now.getTime() + 60_000) } },
+      { sort: { fastrrNextSyncAt: 1 }, new: true }
+    ).select(fastrrPrivateFields);
+    if (!order) return false;
+    const id = String(order._id);
+    if (!order.fastrrOrderId) {
+      await releaseActiveReservation(id, 'cancelled', 'Fastrr checkout never opened; stock released');
+      await OrderModel.updateOne({ _id: id }, { $unset: { fastrrNextSyncAt: 1 } });
+      return true;
+    }
+    const details = await fastrrClient().fetchOrder(order.fastrrOrderId);
+    if (details.status === 'SUCCESS' && !order.stockReserved && order.orderStatus === 'cancelled') {
+      await this.flagFastrrReview(id, 'Fastrr confirmed an order after the reservation was released');
+      return true;
+    }
+    if (order.orderStatus === 'cancelled') {
+      await OrderModel.updateOne({ _id: id, orderStatus: 'cancelled' }, { $unset: { fastrrNextSyncAt: 1 } });
+      return true;
+    }
+    await this.finalizeFastrr(id, details);
+    if (details.status !== 'SUCCESS' && order.fastrrSessionExpiresAt &&
+        order.fastrrSessionExpiresAt.getTime() + fastrrGraceMs <= now.getTime()) {
+      await releaseActiveReservation(id, 'cancelled', 'Fastrr checkout expired without an accepted order; stock released');
+      await OrderModel.updateOne({ _id: id }, { $unset: { fastrrNextSyncAt: 1, fastrrToken: 1 } });
+    }
+    return true;
+  },
+
+  async flagFastrrReview(orderId: string, reason: string) {
+    await OrderModel.updateOne({
+      _id: orderId, paymentProvider: 'fastrr', orderStatus: { $in: ['pending', 'cancelled'] }, fastrrReview: { $ne: true }
+    }, {
+      $set: { fastrrReview: true, fulfillmentStatus: 'logistics_error' },
+      $unset: { fastrrToken: 1, fastrrNextSyncAt: 1 },
+      $push: { timeline: { status: 'fastrr_review', timestamp: new Date(), note: reason } }
+    });
+  },
+
+  async finalizeFastrr(orderId: string, details: FastrrOrderDetails): Promise<void> {
+    const outcome = await withMongoTransaction(async session => {
+      const order = await OrderModel.findOne({
+        _id: orderId, fastrrOrderId: details.order_id, paymentProvider: 'fastrr',
+        paymentStatus: 'pending', orderStatus: 'pending', stockReserved: true, fastrrReview: { $ne: true }
+      }).select(fastrrPrivateFields + ' +metaAttribution').session(session ?? null);
+      if (!order) return { state: 'none' as const };
+      const verified = verifyFastrrOrder(order, details);
+      if (verified.state === 'review' || verified.state === 'pending') return verified;
+
+      const cod = verified.state === 'cod';
+      order.paymentStatus = cod ? 'cod_pending' : 'paid';
+      order.orderStatus = cod ? 'placed' : 'confirmed';
+      order.amountPaid = cod ? 0 : order.total;
+      order.amountDue = cod ? order.total : 0;
+      order.set('shippingAddress', verified.shipping);
+      order.set('billingAddress', verified.billing);
+      order.fastrrToken = undefined;
+      order.fastrrNextSyncAt = undefined;
+      if (verified.state === 'paid') {
+        order.paymentAttempts.push({
+          providerOrderId: details.order_id, providerPaymentId: verified.transactionId,
+          status: 'captured', amount: order.total, method: verified.method ?? undefined
+        });
+      }
+      const purchase = metaPurchaseReceipt(orderId, order.metaAttribution);
+      if (purchase) {
+        order.set('metaPurchase', purchase);
+        order.metaPurchasePending = canQueueMeta() || undefined;
+      }
+      order.timeline.push({ status: order.paymentStatus, timestamp: new Date(), note: 'Confirmed by Fastrr Order Details' });
+      await order.save(sessionOptions(session));
+      await confirmCouponRedemption(orderId, session);
+      if (order.fastrrCartId) {
+        await CartModel.deleteOne({ _id: order.fastrrCartId, user: order.user, ...cartVersionFilter(order.checkoutCartVersion ?? 0) }, sessionOptions(session));
+      }
+      await LogisticsJobService.enqueue('order_created', { orderId }, `order-created:${orderId}`, 8, { session });
+      return { state: 'finalized' as const };
+    });
+    if (outcome.state === 'review') await this.flagFastrrReview(orderId, outcome.reason);
+  },
+
   async processOrderCreatedOutbox(orderId: string): Promise<void> {
     const order = await OrderModel.findById(orderId).select('user shippingAddress confirmationEmailSentAt fulfillmentPreparedAt customerSnapshotSynchronizedAt paymentStatus orderStatus').lean();
     if (!order) return;
@@ -766,7 +997,7 @@ export const OrderService = {
     let order;
     try {
       order = await recordPerformanceStage('order.transaction', () => withMongoTransaction(async (session) => {
-        await assertCartUnchangedInTransaction(cart, session);
+        await assertCartUnchangedInTransaction(cart, session, env.FASTRR_WEBHOOK_TOKEN ? userId : undefined);
         await recordPerformanceStage('stock.reserve', () => reserveInventory(items, session, String(orderId)));
         if (coupon) await recordPerformanceStage('coupon.reserve', () => reserveCouponRedemption({ customerId: userId, coupon, orderId, status: 'reserved', expiresAt: reservationExpiresAt, session }));
         const created = await createOrderRecord({ _id: orderId, orderNumber: orderNumber(), checkoutIdempotencyKey: input.idempotencyKey, checkoutRequestHash: requestHash, checkoutCartVersion: cart.version ?? 0, metaCheckoutEventId: input.metaEventId, metaAttribution: input.metaAttribution, user: userId, items, shippingAddress: input.shippingAddress, billingAddress: input.billingAddress, paymentMethod: input.paymentMethod, paymentMode: mode, shippingMethod, logisticsQuoteId: logisticsQuote?.quoteId, paymentProvider: input.paymentMethod, subtotal, tax, shipping, discount, couponDiscount, bundleDiscount, bundleDiscountLabel: bundleSaving.label, codFee: 0, total, amountPaid: 0, amountDue: total, couponCode: coupon?.code, stockReserved: true, stockReservationExpiresAt: reservationExpiresAt, timeline: [{ status: 'pending', timestamp: new Date(), note: [coupon ? `Coupon ${coupon.code}` : '', bundleSaving.label].filter(Boolean).join(' · ') || 'Order created' }] }, session);
@@ -806,6 +1037,7 @@ export const OrderService = {
     const requestHash = checkoutRequestHash(input);
     const existing = await recordPerformanceStage('idempotency.load', () => OrderModel.findOne({ user: userId, checkoutIdempotencyKey: input.idempotencyKey }));
     if (existing) {
+      if (existing.paymentProvider === 'fastrr') throw new ApiError(409, 'Resume your Fastrr checkout to check this payment.');
       validateExistingAttempt(existing, input);
       return existingCheckoutResult(existing);
     }
@@ -822,7 +1054,7 @@ export const OrderService = {
     let order;
     try {
       order = await recordPerformanceStage('order.transaction', () => withMongoTransaction(async (session) => {
-        await assertCartUnchangedInTransaction(cart, session);
+        await assertCartUnchangedInTransaction(cart, session, env.FASTRR_WEBHOOK_TOKEN ? userId : undefined);
         await recordPerformanceStage('stock.reserve', () => reserveInventory(items, session, String(orderId)));
         if (coupon) await recordPerformanceStage('coupon.reserve', () => reserveCouponRedemption({ customerId: userId, coupon, orderId, status: 'confirmed', session }));
         const created = await createOrderRecord({ _id: orderId, orderNumber: orderNumber(), checkoutIdempotencyKey: input.idempotencyKey, checkoutRequestHash: requestHash, checkoutCartVersion: cart.version ?? 0, metaCheckoutEventId: input.metaEventId, metaAttribution: attribution, metaPurchase: purchase, metaPurchasePending: purchase && canQueueMeta() ? true : undefined, user: userId, items, shippingAddress: input.shippingAddress, billingAddress: input.billingAddress, paymentMethod: 'cod', paymentMode: 'cod', shippingMethod, logisticsQuoteId: logisticsQuote?.quoteId, paymentProvider: 'cod', paymentStatus: 'cod_pending', orderStatus: 'placed', subtotal, tax, shipping, discount, couponDiscount, bundleDiscount, bundleDiscountLabel: bundleSaving.label, codFee, total, amountPaid: 0, amountDue: total, couponCode: coupon?.code, stockReserved: true, timeline: [{ status: 'placed', timestamp: new Date(), note: [assistedActorId ? 'COD order placed by staff on behalf of the customer' : 'COD order placed; payment due on delivery', bundleSaving.label].filter(Boolean).join(' · ') }] }, session);
@@ -1018,6 +1250,7 @@ export const OrderService = {
     const order = await OrderModel.findById(id);
     if (!order) throw new ApiError(404, 'Order not found');
     if (!order.user || String(order.user) !== userId) throw new ApiError(403, 'Order access denied');
+    if (order.paymentProvider === 'fastrr' && order.orderStatus === 'pending') throw new ApiError(409, 'This Fastrr checkout is awaiting payment verification');
     if (order.orderStatus === 'cancelled') return order;
     if (!customerCancellableStatuses.has(order.orderStatus)) throw new ApiError(409, 'This order can no longer be cancelled online');
     const cancelledAt = new Date();
@@ -1042,6 +1275,7 @@ export const OrderService = {
   async cancel(id: string, note?: string): Promise<unknown> {
     const order = await OrderModel.findById(id);
     if (!order) throw new ApiError(404, 'Order not found');
+    if (order.paymentProvider === 'fastrr' && order.orderStatus === 'pending') throw new ApiError(409, 'Check the Fastrr payment before cancelling this order');
     if (order.orderStatus === 'cancelled') return order;
     const cancelledAt = new Date();
     const details = note?.trim();

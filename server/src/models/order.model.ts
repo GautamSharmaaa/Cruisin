@@ -97,10 +97,17 @@ const orderSchema = new Schema(
     metaPurchase: { type: metaPurchaseSchema },
     metaPurchasePending: { type: Boolean, select: false },
     metaCheckoutEventId: { type: String, trim: true, sparse: true, index: true },
-    paymentMethod: { type: String, enum: ['razorpay', 'stripe', 'cod'], required: true },
+    paymentMethod: { type: String, enum: ['razorpay', 'stripe', 'cod', 'fastrr'], required: true },
     paymentMode: { type: String, enum: ['online', 'cod', 'partial'], default: 'online', index: true },
     shippingMethod: { type: String, enum: ['standard', 'express'], default: 'standard' },
-    paymentProvider: { type: String, enum: ['razorpay', 'stripe', 'cod', 'manual'], default: 'razorpay' },
+    paymentProvider: { type: String, enum: ['razorpay', 'stripe', 'cod', 'manual', 'fastrr'], default: 'razorpay' },
+    fastrrOrderId: { type: String, unique: true, sparse: true, select: false },
+    fastrrToken: { type: String, select: false },
+    fastrrVariantIds: { type: [Number], default: undefined, select: false },
+    fastrrSessionExpiresAt: { type: Date, select: false },
+    fastrrNextSyncAt: { type: Date, select: false },
+    fastrrCartId: { type: Schema.Types.ObjectId, select: false },
+    fastrrReview: { type: Boolean, default: undefined },
     paymentStatus: { type: String, enum: ['pending', 'authorized', 'paid', 'failed', 'partially_paid', 'cod_pending', 'cod_collected', 'refunded', 'partially_refunded', 'cancelled'], default: 'pending', index: true },
     orderStatus: { type: String, enum: ['pending', 'placed', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned'], default: 'pending', index: true },
     fulfillmentStatus: { type: String, enum: ['unfulfilled', 'pending_logistics', 'ready_to_ship', 'partially_fulfilled', 'fulfilled', 'logistics_error', 'cancelled', 'returned'], default: 'unfulfilled', index: true },
@@ -148,6 +155,9 @@ const orderSchema = new Schema(
 const removePrivateMeta = (_document: unknown, result: Record<string, unknown>): Record<string, unknown> => {
   delete result.metaAttribution;
   delete result.metaPurchasePending;
+  delete result.fastrrToken;
+  delete result.fastrrVariantIds;
+  delete result.fastrrCartId;
   return result;
 };
 orderSchema.set('toJSON', { transform: removePrivateMeta });
@@ -162,6 +172,7 @@ orderSchema.index(
   { unique: true, partialFilterExpression: { checkoutIdempotencyKey: { $type: 'string' } } }
 );
 orderSchema.index({ stockReserved: 1, stockReservationExpiresAt: 1, paymentStatus: 1 });
+orderSchema.index({ fastrrNextSyncAt: 1 }, { sparse: true });
 
 orderSchema.index(
   { 'metaPurchase.pixelId': 1, 'metaPurchase.confirmedAt': 1 },

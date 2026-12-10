@@ -56,6 +56,12 @@ const image = (url?: string): { src: string } | undefined => {
 };
 
 export const FastrrCatalogService = {
+  async checkoutVariantIds(variantIds: string[]): Promise<number[]> {
+    const keys = variantIds.map(variantId => key('variant', variantId));
+    const id = await catalogIds(keys);
+    return keys.map(id);
+  },
+
   async products({ page, limit }: CatalogPage, collectionId?: number) {
     const query: Record<string, unknown> = { ...publicProductQuery, isAnalyticsTestData: { $ne: true } };
     if (collectionId !== undefined) {

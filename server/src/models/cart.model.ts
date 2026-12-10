@@ -21,6 +21,7 @@ const cartSchema = new Schema(
     couponFreeShipping: { type: Boolean, default: false },
     couponEligibleSubtotal: { type: Number, default: 0, min: 0 },
     version: { type: Number, default: 0, min: 0 },
+    checkoutFence: { type: Number, select: false },
     expiresAt: { type: Date, required: true, index: { expires: 0 } },
     analyticsTestBatchId: { type: String, trim: true, index: true },
     isAnalyticsTestData: { type: Boolean, default: false, index: true }

@@ -17,21 +17,44 @@ const checkoutInput = z.object({
   discount: z.object({ couponCode: z.string().min(1), amount: rupees }).optional()
 });
 
+export const fastrrOrderIdSchema = z.string().trim().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const checkoutResult = z.object({
   token: z.string().min(1),
   expires_at: z.iso.datetime({ offset: true }),
-  data: z.object({ order_id: z.string().min(1) })
+  data: z.object({ order_id: fastrrOrderIdSchema })
 });
 
+const providerAddress = z.object({
+  first_name: z.string(), last_name: z.string().nullish(), phone: z.string(),
+  line1: z.string(), line2: z.string().nullish(), city: z.string(), state: z.string(),
+  pincode: z.union([z.string(), z.number().int()]), country: z.string()
+});
 const orderResult = z.object({
-  order_id: z.string().min(1),
+  order_id: fastrrOrderIdSchema,
   status: z.enum(['CREATED', 'INITIATED', 'FAILED', 'SUCCESS']),
   payment_type: z.enum(['CASH_ON_DELIVERY', 'PREPAID']).nullish(),
   payment_status: z.enum(['Pending', 'Success', 'Failed']).nullish(),
   total_amount_payable: rupees.nullish(),
-  shipping_charges: rupees.nullish()
+  shipping_charges: rupees.nullish(),
+  cod_charges: rupees.nullish(),
+  subtotal_price: rupees.nullish(),
+  total_discount: rupees.nullish(),
+  shipping_plan: z.string().nullish(),
+  cart_data: z.object({items: z.array(z.object({
+    variant_id: z.union([catalogId, z.string().regex(/^[1-9][0-9]{0,15}$/)]).transform(String),
+    quantity: z.number().int().positive()
+  }))}).nullish(),
+  shipping_address: providerAddress.nullish(),
+  billing_address: providerAddress.nullish(),
+  payments: z.array(z.object({
+    txn_id: z.string().nullish(),
+    payment_status: z.string(),
+    amount_received: rupees.nullish(),
+    payment_method: z.string().nullish()
+  })).nullish()
 });
 
+export type FastrrOrderDetails = z.output<typeof orderResult>;
 // Keep credentials and signing on the server. The checkout flow owns stock
 // reservations and reconciliation before it finalizes any order.
 export function createFastrrCheckoutClient({ apiKey, apiSecret }: FastrrCredentials) {
@@ -79,7 +102,7 @@ export function createFastrrCheckoutClient({ apiKey, apiSecret }: FastrrCredenti
       }, checkoutResult);
     },
     async fetchOrder(orderId: string) {
-      const requestedId = z.string().min(1).max(128).parse(orderId);
+      const requestedId = fastrrOrderIdSchema.parse(orderId);
       const order = await post('/api/v1/custom-platform-order/details', { order_id: requestedId }, orderResult);
       if (order.order_id !== requestedId) throw new ApiError(502, 'Fastrr checkout order ID does not match the request');
       return order;

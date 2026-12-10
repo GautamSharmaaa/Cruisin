@@ -403,10 +403,11 @@ export interface OrderDto {
   items?: Array<{ title: string; sku: string; size?: string; color?: string; quantity: number; price: number; unitCostBreakdown?: { manufacturing?: number; packaging?: number; marketing?: number; handling?: number; other?: number }; unitCostTotal?: number; image?: string; imageSource?: 'catalogue' }>;
   shippingAddress?: { fullName?: string; phone?: string; line1?: string; line2?: string; city?: string; state?: string; postalCode?: string; country?: string };
   billingAddress?: { fullName?: string; phone?: string; line1?: string; line2?: string; city?: string; state?: string; postalCode?: string; country?: string };
-  paymentMethod?: 'razorpay' | 'stripe' | 'cod';
+  paymentMethod?: 'razorpay' | 'stripe' | 'cod' | 'fastrr';
   paymentMode?: 'online' | 'cod' | 'partial';
   shippingMethod?: 'standard' | 'express';
-  paymentProvider?: 'razorpay' | 'stripe' | 'cod' | 'manual';
+  paymentProvider?: 'razorpay' | 'stripe' | 'cod' | 'manual' | 'fastrr';
+  fastrrReview?: boolean;
   paymentStatus: string;
   orderStatus: string;
   fulfillmentStatus?: string;

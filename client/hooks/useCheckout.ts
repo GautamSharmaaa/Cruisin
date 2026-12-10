@@ -59,6 +59,25 @@ export const clearCheckoutAttempt = (): void => {
   try { sessionStorage.removeItem(attemptStorageKey); } catch { /* storage may be unavailable */ }
 };
 
+export interface FastrrCheckoutResult {
+  orderId: string;
+  state: 'pending' | 'confirmed' | 'expired' | 'review';
+  token?: string;
+}
+
+export const useFastrrCheckout = () => useMutation({
+  mutationFn: async (input: CheckoutInput): Promise<FastrrCheckoutResult> => {
+    await flushCartMutations();
+    const cart = useCartStore.getState();
+    const fingerprint = 'fastrr:' + checkoutFingerprint(input, cart.items, cart.coupon);
+    const { data } = await api.post<ApiEnvelope<FastrrCheckoutResult>>('/fastrr/checkout/session', {
+      ...input, idempotencyKey: checkoutAttemptKey(fingerprint), expectedCartVersion: cart.version,
+      couponCode: cart.coupon, meta: getMetaAttribution()
+    });
+    return data.data;
+  }
+});
+
 export const useCheckout = () => {
   const queryClient = useQueryClient();
   return useMutation({
