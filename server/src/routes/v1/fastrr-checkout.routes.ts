@@ -6,7 +6,7 @@ import { optionalSession, requireAuth } from '../../middleware/auth.middleware.j
 import { validate } from '../../middleware/validate.middleware.js';
 import { fastrrOrderIdSchema } from '../../services/fastrr-checkout-client.js';
 import { captureMetaCheckout } from '../../services/meta-attribution.js';
-import { canStartFastrrCheckout, OrderService } from '../../services/order.service.js';
+import { canStartFastrrCheckout, fastrrCheckoutOnly, fastrrTestDiscount, OrderService } from '../../services/order.service.js';
 import { ApiError } from '../../utils/api-error.js';
 import { ApiResponse } from '../../utils/api-response.js';
 import { asyncHandler } from '../../utils/async-handler.js';
@@ -15,13 +15,18 @@ import { checkoutSchema } from '../../validators/order.validator.js';
 
 export const fastrrCheckoutRouter = Router();
 fastrrCheckoutRouter.get('/config', optionalSession, (req, res) => {
+  const userId = req.user?.userId ?? '';
+  const enabled = !req.user?.assisted && canStartFastrrCheckout(userId);
   res.set('Cache-Control', 'private, no-store').json(new ApiResponse({
-    enabled: !req.user?.assisted && canStartFastrrCheckout(req.user?.userId ?? '')
+    enabled,
+    only: !req.user?.assisted && fastrrCheckoutOnly(),
+    testDiscount: enabled && fastrrTestDiscount(userId)
   }, 'Checkout availability loaded'));
 });
 fastrrCheckoutRouter.post('/session', requireAuth, validate({ body: checkoutSchema }), asyncHandler(async (
   req: Request<Record<string, string>, unknown, z.infer<typeof checkoutSchema>>, res
 ) => {
+  if (req.user?.assisted) throw new ApiError(403, 'Fastrr checkout is unavailable in assisted access');
   const { meta, ...input } = req.body;
   const result = await OrderService.startFastrr(req.user?.userId ?? '', {
     ...input, metaAttribution: await captureMetaCheckout(req, meta)

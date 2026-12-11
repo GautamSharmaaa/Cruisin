@@ -64,7 +64,7 @@ export default function CheckoutPage(): ReactNode {
   const fastrrConfig = useQuery({
     queryKey: ['fastrr', 'checkout', user?.id],
     enabled: Boolean(user) && !assisted,
-    queryFn: async () => (await api.get<ApiEnvelope<{ enabled: boolean }>>('/fastrr/checkout/config')).data.data,
+    queryFn: async () => (await api.get<ApiEnvelope<{ enabled: boolean; only?: boolean; testDiscount?: boolean }>>('/fastrr/checkout/config')).data.data,
     retry: false
   });
   const marketingConsent = useMarketingConsentId();
@@ -94,19 +94,22 @@ export default function CheckoutPage(): ReactNode {
   const subtotal = visibleCartItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const recommendations = useCartRecommendations(Array.from(new Set(visibleCartItems.map((item) => item.product.id))), visibleCartItems.length > 0);
   const automaticDiscounts = combinedCartDiscount(visibleCartItems, couponDiscount, subtotal, recommendationBundleDiscount(visibleCartItems, recommendations.data));
-  const discountedSubtotal = taxInclusiveCheckoutTotals(subtotal, automaticDiscounts.totalDiscount, 0).discountedSubtotal;
+  const fastrrEnabled = !assisted && fastrrConfig.data?.enabled === true;
+  const fastrrOnly = !assisted && fastrrConfig.data?.only === true;
+  const testDiscount = fastrrEnabled && fastrrConfig.data?.testDiscount === true;
+  const payableDiscount = testDiscount ? Math.round(Math.round(subtotal * 100) * 99 / 100) / 100 : automaticDiscounts.totalDiscount;
+  const discountedSubtotal = taxInclusiveCheckoutTotals(subtotal, payableDiscount, 0).discountedSubtotal;
   const quotedShipping = logisticsQuote.data?.options.find((option) => option.code === selectedShipping)?.shippingCharge;
   const shipping = freeShipping ? 0 : quotedShipping ?? calculateShippingCharge(discountedSubtotal, freeShipping, selectedShipping, siteSettings.data);
   const paymentConfig = useQuery({ queryKey: ['payments', 'config'], queryFn: async (): Promise<PaymentConfiguration> => (await api.get<ApiEnvelope<PaymentConfiguration>>('/payments/config')).data.data, staleTime: 60_000 });
   const codFee = selectedPayment === 'cod' && paymentConfig.data?.codEnabled ? paymentConfig.data.codFee : 0;
-  const orderTotal = taxInclusiveCheckoutTotals(subtotal, automaticDiscounts.totalDiscount, shipping + codFee).total;
+  const orderTotal = taxInclusiveCheckoutTotals(subtotal, payableDiscount, shipping + codFee).total;
   const selectedAddress = addresses.find((address) => address._id === selectedAddressId) ?? addresses.find((address) => address.isDefault) ?? addresses[0];
   const [paymentMessage, setPaymentMessage] = useState('');
   const [fastrrStatusPath, setFastrrStatusPath] = useState('');
   const [openingFastrr, setOpeningFastrr] = useState(false);
   const fastrrOpening = useRef(false);
-  const fastrrEnabled = !assisted && fastrrConfig.data?.enabled === true;
-  const useFastrrPayment = fastrrEnabled && selectedPayment !== 'partial';
+  const useFastrrPayment = fastrrEnabled || fastrrOnly;
   const applyAddress = (address: AddressBookEntry, confirm = false): void => {
     setSelectedAddressId(address._id);
     setValue('fullName', address.fullName);
@@ -138,11 +141,15 @@ export default function CheckoutPage(): ReactNode {
   }, [addressBook.isSuccess, addresses, formState.isDirty, setValue, user]);
   useEffect(() => {
     if (assisted) { setValue('paymentMethod', 'cod'); return; }
+    if ((useFastrrPayment && selectedPayment === 'partial') || (testDiscount && selectedPayment === 'cod')) {
+      setValue('paymentMethod', 'razorpay');
+      return;
+    }
     const config = paymentConfig.data;
     if (!config) return;
     if (selectedPayment === 'cod' && (!config.codEnabled || orderTotal > config.maxCodOrderValue)) setValue('paymentMethod', 'razorpay');
     if (selectedPayment === 'partial' && (!config.partialPaymentEnabled || orderTotal < config.minPartialPaymentOrderValue)) setValue('paymentMethod', 'razorpay');
-  }, [assisted, orderTotal, paymentConfig.data, selectedPayment, setValue]);
+  }, [assisted, orderTotal, paymentConfig.data, selectedPayment, setValue, testDiscount, useFastrrPayment]);
   useEffect(() => {
     if (logisticsQuote.data?.options.length && !logisticsQuote.data.options.some((option) => option.code === selectedShipping)) {
       setValue('shippingMethod', logisticsQuote.data.options[0]?.code ?? 'standard');
@@ -262,6 +269,8 @@ export default function CheckoutPage(): ReactNode {
   const checkoutBusy = (assisted && (!assistedCodAvailable || selectedPayment !== 'cod'))
     || checkout.isPending || openingFastrr || Boolean(fastrrStatusPath)
     || (!assisted && fastrrConfig.isPending)
+    || (useFastrrPayment && (!fastrrEnabled || selectedPayment === 'partial'))
+    || (testDiscount && (Boolean(coupon) || selectedPayment === 'cod'))
     || paymentConfig.isLoading
     || siteSettings.isLoading
     || logisticsQuote.isFetching
@@ -269,7 +278,7 @@ export default function CheckoutPage(): ReactNode {
     || !quoteMatchesCart;
   const submitCheckout = useFastrrPayment ? startFastrr : handleSubmit(onSubmit);
   const submitting = checkout.isPending || openingFastrr;
-  const savings = automaticDiscounts.totalDiscount;
+  const savings = payableDiscount;
   return <main className="min-h-dvh pb-28 md:px-6 md:py-28 lg:px-20 lg:py-32">
     <motion.div variants={staggerContainer} initial="initial" animate="animate" className="mx-auto max-w-[1440px]">
       <CheckoutFlowHeader backHref={ROUTES.cart} backLabel="Bag" />
@@ -284,7 +293,7 @@ export default function CheckoutPage(): ReactNode {
           <span><span className="block text-[10px] font-semibold uppercase tracking-[0.16em] text-text-primary">Order summary</span><span className="mt-1 block text-xs text-text-secondary">{itemCount} {itemCount === 1 ? 'item' : 'items'}</span></span>
           <span className="flex items-center gap-3"><span className="font-mono text-sm text-accent-gold">{formatPrice(orderTotal)}</span><span className="inline-block text-text-secondary transition group-open:rotate-180">⌄</span></span>
         </summary>
-        <OrderSummary variant="mobile" shippingMethod={selectedShipping} shippingSettings={siteSettings.data} shippingAmountOverride={shipping} codFee={codFee} />
+        <OrderSummary variant="mobile" shippingMethod={selectedShipping} shippingSettings={siteSettings.data} shippingAmountOverride={shipping} codFee={codFee} discountOverride={testDiscount ? { code: 'TESTSRC', amount: payableDiscount } : undefined} />
       </details>
       <div className="grid gap-8 md:mt-10 lg:grid-cols-[minmax(0,1fr)_420px]">
         <motion.div variants={cinematicPanel} className="bg-background-primary/50 shadow-lg backdrop-blur-xl md:space-y-8 md:border md:border-border md:p-8">
@@ -302,13 +311,15 @@ export default function CheckoutPage(): ReactNode {
           <section className="border-b border-border-subtle px-5 py-7 md:border-0 md:p-0"><OffersRewards bundleDiscount={automaticDiscounts.bundleDiscount} /></section>
           <section className="border-b border-border-subtle px-5 py-7 md:border-0 md:p-0" aria-labelledby="payment-heading">
             <h2 id="payment-heading" className="mb-4 text-[11px] font-semibold uppercase tracking-[0.18em] text-text-primary">Payment</h2>
-            {assisted ? <p className="text-sm text-text-secondary">{assistedCodAvailable ? CUSTOMER_ACCESS.codOnly : CUSTOMER_ACCESS.codUnavailable}</p> : <PaymentGateway value={selectedPayment} onChange={changePayment} config={paymentConfig.data} orderTotal={orderTotal} fastrrEnabled={fastrrEnabled} />}
+            {assisted ? <p className="text-sm text-text-secondary">{assistedCodAvailable ? CUSTOMER_ACCESS.codOnly : CUSTOMER_ACCESS.codUnavailable}</p> : <PaymentGateway value={selectedPayment} onChange={changePayment} config={testDiscount ? undefined : paymentConfig.data} orderTotal={orderTotal} fastrrEnabled={useFastrrPayment} />}
           </section>
+          {testDiscount ? <p className="mx-5 text-sm text-text-secondary md:mx-0">{coupon ? COPY.checkout.fastrr.removePilotCoupon : COPY.checkout.fastrr.pilotDiscount}</p> : null}
+          {fastrrOnly && !fastrrEnabled ? <p className="mx-5 text-sm text-danger md:mx-0" role="alert">{COPY.checkout.fastrr.disabled}</p> : null}
           {checkout.error || paymentMessage ? <p className="mx-5 text-sm text-danger md:mx-0" aria-live="polite">{paymentMessage || checkout.error?.message}</p> : null}
           <section className="hidden md:block"><Button type="button" onClick={submitCheckout} className="h-12 w-full text-xs font-semibold tracking-[0.14em]" disabled={!selectedAddress || checkoutBusy}>{selectedAddress ? submitting ? pendingSubmitLabel : submitLabel : 'Add delivery address first'}</Button></section>
           {fastrrStatusPath ? <Link href={fastrrStatusPath} className="mx-5 mt-3 inline-flex text-sm text-accent-gold md:mx-0">{COPY.checkout.fastrr.checkStatus}</Link> : null}
         </motion.div>
-        <motion.div variants={cinematicPanel} className="hidden lg:block"><OrderSummary shippingMethod={selectedShipping} shippingSettings={siteSettings.data} shippingAmountOverride={shipping} codFee={codFee} /></motion.div>
+        <motion.div variants={cinematicPanel} className="hidden lg:block"><OrderSummary shippingMethod={selectedShipping} shippingSettings={siteSettings.data} shippingAmountOverride={shipping} codFee={codFee} discountOverride={testDiscount ? { code: 'TESTSRC', amount: payableDiscount } : undefined} /></motion.div>
       </div>
     </motion.div>
     <div className="fixed inset-x-0 bottom-0 z-[90] border-t border-border bg-background-primary/95 px-4 pb-[max(10px,env(safe-area-inset-bottom))] pt-3 backdrop-blur-xl md:hidden">

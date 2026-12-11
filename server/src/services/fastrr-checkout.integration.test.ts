@@ -90,7 +90,7 @@ async function fixture(cod = false) {
 }
 
 describe('Fastrr order webhooks and settlement', () => {
-  it('reserves the priced cart once and reuses the same checkout session', async () => {
+  it('limits TESTSRC to the pilot customer and reserves the discounted cart once', async () => {
     const user = new Types.ObjectId();
     users.push(user);
     const variant = new Types.ObjectId();
@@ -106,7 +106,7 @@ describe('Fastrr order webhooks and settlement', () => {
     try {
       Object.assign(settings, {
         APP_ENV: 'production', FASTRR_CATALOG_ENABLED: true, FASTRR_CHECKOUT_ENABLED: true,
-        FASTRR_CHECKOUT_CUSTOMER_IDS: String(user), FASTRR_SHIPMENT_OWNER: 'cruisin', CLIENT_URL: 'https://cruisin.example'
+        FASTRR_CHECKOUT_CUSTOMER_IDS: String(user), FASTRR_TESTSRC_ENABLED: true, FASTRR_SHIPMENT_OWNER: 'cruisin', CLIENT_URL: 'https://cruisin.example'
       });
       await CartModel.create({ user, version: 4, expiresAt: new Date(Date.now() + 60_000), items: [{ product: product._id, variant, price: 1, quantity: 2 }] });
       provider.createSession.mockResolvedValue({ token: 'test-token', expires_at: new Date(Date.now() + 60_000).toISOString(), data: { order_id: id } });
@@ -114,12 +114,24 @@ describe('Fastrr order webhooks and settlement', () => {
         shippingAddress: address, billingAddress: address, expectedCartVersion: 4,
         paymentMethod: 'razorpay' as const, paymentMode: 'online' as const, idempotencyKey: 'fastrr-test-attempt'
       };
+      const otherUser = new Types.ObjectId().toString();
+      await expect(OrderService.startFastrr(otherUser, input)).rejects.toMatchObject({ statusCode: 404 });
+      await expect(OrderService.checkout(String(user), input)).rejects.toMatchObject({ statusCode: 409 });
+      await expect(OrderService.createCodOrder(String(user), input)).rejects.toMatchObject({ statusCode: 409 });
       const first = await OrderService.startFastrr(String(user), input);
       const again = await OrderService.startFastrr(String(user), input);
       expect(first).toEqual({ orderId: expect.any(String), state: 'pending', token: 'test-token' });
       expect(again).toEqual(first);
       expect(provider.createSession).toHaveBeenCalledTimes(1);
-      expect(await OrderModel.findById(first.orderId).lean()).toMatchObject({ subtotal: 1798, stockReserved: true });
+      expect(provider.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        discount: { amount: 1780.02, couponCode: 'TESTSRC' }
+      }));
+      expect(await OrderModel.findById(first.orderId).lean()).toMatchObject({
+        subtotal: 1798, discount: 1780.02, couponCode: 'TESTSRC', total: 17.98, stockReserved: true
+      });
+      settings.FASTRR_CHECKOUT_ONLY = true;
+      await expect(OrderService.checkout(otherUser, input)).rejects.toMatchObject({ statusCode: 409 });
+      settings.FASTRR_CHECKOUT_ONLY = false;
       expect((await ProductModel.findById(product._id).lean())?.variants[0]?.stock).toBe(3);
       await expect(OrderService.startFastrr(String(user), { ...input, idempotencyKey: 'another-attempt' })).rejects.toMatchObject({ statusCode: 409 });
     } finally {

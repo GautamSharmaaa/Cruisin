@@ -100,6 +100,8 @@ const envSchema = z.object({
   SHIPROCKET_ENABLED: envBoolean(false),
   FASTRR_CATALOG_ENABLED: envBoolean(false),
   FASTRR_CHECKOUT_ENABLED: envBoolean(false),
+  FASTRR_CHECKOUT_ONLY: envBoolean(false),
+  FASTRR_TESTSRC_ENABLED: envBoolean(false),
   FASTRR_LOGIN_ENABLED: envBoolean(false),
   FASTRR_API_KEY: optionalSecret,
   FASTRR_API_SECRET: optionalSecret,

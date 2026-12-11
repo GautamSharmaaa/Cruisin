@@ -24,6 +24,9 @@ export const COPY = {
     fastrr: {
       continue: 'Continue with Fastrr',
       onlinePayment: 'Choose from the payment options available in Fastrr checkout.',
+      disabled: 'Fastrr checkout is temporarily unavailable. Please try again later.',
+      pilotDiscount: 'TESTSRC applied · 99% off merchandise. Delivery charges may still apply.',
+      removePilotCoupon: 'Remove the current coupon from your bag to use TESTSRC.',
       opening: 'Opening Fastrr checkout…',
       unavailable: 'Fastrr checkout could not open. Try again or use standard checkout if available.',
       waiting: 'Waiting for Fastrr to confirm your order.',

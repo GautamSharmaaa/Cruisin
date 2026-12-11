@@ -62,10 +62,16 @@ const fastrrClient = () => {
   return createFastrrCheckoutClient({ apiKey: env.FASTRR_API_KEY, apiSecret: env.FASTRR_API_SECRET });
 };
 
+const isFastrrPilotCustomer = (userId: string): boolean =>
+  Boolean(userId) && env.FASTRR_CHECKOUT_CUSTOMER_IDS.split(',').includes(userId);
+
+export const fastrrCheckoutOnly = (): boolean => env.APP_ENV === 'production' && env.FASTRR_CHECKOUT_ONLY;
+export const fastrrTestDiscount = (userId: string): boolean => env.FASTRR_TESTSRC_ENABLED && isFastrrPilotCustomer(userId);
+
 export const canStartFastrrCheckout = (userId: string): boolean => Boolean(
   env.APP_ENV === 'production' && env.FASTRR_CHECKOUT_ENABLED && env.FASTRR_CATALOG_ENABLED && env.FASTRR_SHIPMENT_OWNER === 'cruisin' &&
   env.FASTRR_API_KEY && env.FASTRR_API_SECRET && env.FASTRR_WEBHOOK_TOKEN && env.CLIENT_URL.startsWith('https://') &&
-  env.FASTRR_CHECKOUT_CUSTOMER_IDS.split(',').includes(userId) && userId
+  userId && (fastrrCheckoutOnly() || isFastrrPilotCustomer(userId))
 );
 
 const fastrrStatus = (order: { _id: unknown; paymentStatus: string; fastrrReview?: boolean | null; orderStatus: string }) => ({
@@ -749,8 +755,12 @@ export const OrderService = {
     const cod = input.paymentMode === 'cod';
     const { cart, items, coupon, settings, subtotal, couponDiscount, bundleDiscount, bundleSaving, discount, logisticsQuote, shippingMethod, shipping } =
       await prepareCheckout(userId, input, cod ? 'cod' : 'prepaid');
+    const testDiscount = fastrrTestDiscount(userId);
+    if (testDiscount && (coupon || cod)) throw new ApiError(400, 'Remove the cart coupon and select online payment for the Fastrr test order');
+    const appliedDiscount = testDiscount ? Math.round(Math.round(subtotal * 100) * 99 / 100) / 100 : discount;
+    const couponCode = testDiscount ? 'TESTSRC' : coupon?.code;
     const codFee = cod ? money(settings.codFee ?? 49) : 0;
-    const total = money(subtotal - discount + shipping + codFee);
+    const total = money(subtotal - appliedDiscount + shipping + codFee);
     if (total <= 0 || (cod && (!settings.codCheckoutEnabled || total > env.MAX_COD_ORDER_VALUE))) {
       throw new ApiError(400, 'This order is unavailable for the selected checkout method');
     }
@@ -771,9 +781,10 @@ export const OrderService = {
           shippingAddress: input.shippingAddress, billingAddress: input.billingAddress, shippingMethod,
           logisticsQuoteId: logisticsQuote?.quoteId, stockReserved: true, paymentProvider: 'fastrr',
           paymentMethod: cod ? 'cod' : 'fastrr', paymentMode: cod ? 'cod' : 'online',
-          subtotal, discount, couponDiscount, bundleDiscount, bundleDiscountLabel: bundleSaving.label,
-          tax: includedGstAmount(subtotal - discount), shipping, codFee, total, amountPaid: 0, amountDue: total,
-          couponCode: coupon?.code,
+          subtotal, discount: appliedDiscount, couponDiscount: testDiscount ? appliedDiscount : couponDiscount,
+          bundleDiscount: testDiscount ? 0 : bundleDiscount, bundleDiscountLabel: testDiscount ? undefined : bundleSaving.label,
+          tax: includedGstAmount(subtotal - appliedDiscount), shipping, codFee, total, amountPaid: 0, amountDue: total,
+          couponCode,
           timeline: [{ status: 'pending', timestamp: new Date(), note: 'Waiting for Fastrr checkout' }]
         }, session);
         if (logisticsQuote) await LogisticsQuoteService.consume(logisticsQuote.quoteId, session);
@@ -789,7 +800,7 @@ export const OrderService = {
     try {
       const session = await client.createSession({
         items: providerItems, merchantReference: String(orderId), redirectUrl: redirect.toString(),
-        discount: discount > 0 ? { amount: discount, couponCode: coupon?.code ?? 'CRUISINBUNDLE' } : undefined
+        discount: appliedDiscount > 0 ? { amount: appliedDiscount, couponCode: couponCode ?? 'CRUISINBUNDLE' } : undefined
       });
       const expires = new Date(session.expires_at);
       if (expires <= new Date()) throw new ApiError(502, 'Fastrr returned an expired checkout session');
@@ -983,6 +994,7 @@ export const OrderService = {
     if (existing) {
       return await resolveExistingCheckout(userId, input.idempotencyKey, input, existing);
     }
+    if (fastrrCheckoutOnly() || canStartFastrrCheckout(userId)) throw new ApiError(409, 'Please use Fastrr checkout');
     if (input.paymentMethod !== 'razorpay' && input.paymentMethod !== 'stripe') throw new ApiError(400, 'Unsupported payment method');
     if (mode === 'partial' && (!env.PARTIAL_PAYMENT_ENABLED || input.paymentMethod !== 'razorpay')) throw new ApiError(400, 'Partial payment is unavailable');
     const prepared = await prepareCheckout(userId, input, 'prepaid');
@@ -1041,6 +1053,7 @@ export const OrderService = {
       validateExistingAttempt(existing, input);
       return existingCheckoutResult(existing);
     }
+    if (!assistedActorId && (fastrrCheckoutOnly() || canStartFastrrCheckout(userId))) throw new ApiError(409, 'Please use Fastrr checkout');
     const prepared = await prepareCheckout(userId, input, 'cod');
     const { cart, items, coupon, settings, subtotal, couponDiscount, bundleSaving, bundleDiscount, discount, logisticsQuote, shippingMethod, shipping } = prepared;
     if (settings.codCheckoutEnabled !== true) throw new ApiError(400, 'Cash on delivery is unavailable');

@@ -18,22 +18,24 @@ export interface OrderSummaryProps {
 	shippingSettings?: ShippingRateSettings;
 	shippingAmountOverride?: number;
 	codFee?: number;
+	discountOverride?: { code: string; amount: number };
 	variant?: 'default' | 'mobile';
 }
 
-export function OrderSummary({ shippingMethod = 'standard', shippingSettings, shippingAmountOverride, codFee = 0, variant = 'default' }: OrderSummaryProps): ReactNode {
+export function OrderSummary({ shippingMethod = 'standard', shippingSettings, shippingAmountOverride, codFee = 0, discountOverride, variant = 'default' }: OrderSummaryProps): ReactNode {
 	const [mounted, setMounted] = useState(false);
 	useEffect(() => setMounted(true), []);
 
 	// call hooks unconditionally to preserve hook order
 	const cartItems = useCartStore((state) => state.items);
-	const coupon = useCartStore((state) => state.coupon);
+	const cartCoupon = useCartStore((state) => state.coupon);
+	const coupon = discountOverride?.code ?? cartCoupon;
 	const discount = useCartStore((state) => state.couponDiscount);
 	const freeShipping = useCartStore((state) => state.freeShipping);
 	const items = cartItems.filter((item) => isCustomerVisibleProduct(item.product));
 	const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
 	const recommendations = useCartRecommendations(Array.from(new Set(items.map((item) => item.product.id))), items.length > 0);
-	const discounts = combinedCartDiscount(items, discount, subtotal, recommendationBundleDiscount(items, recommendations.data));
+	const discounts = discountOverride ? { totalDiscount: discountOverride.amount, couponDiscount: discountOverride.amount, bundleDiscount: 0 } : combinedCartDiscount(items, discount, subtotal, recommendationBundleDiscount(items, recommendations.data));
 	const discountedSubtotal = taxInclusiveCheckoutTotals(subtotal, discounts.totalDiscount, 0).discountedSubtotal;
 	const delivery = shippingAmountOverride === undefined ? shippingQuote(discountedSubtotal, freeShipping, shippingMethod, shippingSettings) : { amount: shippingAmountOverride, compareAt: 0, isFree: shippingAmountOverride === 0, promotionReason: freeShipping ? 'coupon' as const : null, remainingForFreeStandardShipping: 0 };
 	const totals = taxInclusiveCheckoutTotals(subtotal, discounts.totalDiscount, delivery.amount + codFee);
