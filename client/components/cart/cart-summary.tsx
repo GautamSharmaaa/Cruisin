@@ -6,7 +6,6 @@ import { LoginRequiredModal } from '@/components/auth/login-required-modal';
 import {compactAuthQuery} from '@/lib/auth-presentation';
 import { useMobileAuthSheet } from '@/components/auth/mobile-auth-sheet-provider';
 import { DeliveryPrice } from '@/components/cart/delivery-price';
-import Link from 'next/link';
 import { COPY } from '@/constants/copy';
 import { ROUTES } from '@/constants/routes';
 import { useCartRecommendations } from '@/hooks/useCartRecommendations';
@@ -62,7 +61,7 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
     }, 300);
   };
 
-  const checkout = <Link href={ROUTES.checkout} aria-disabled={!isAuthInitialized} className={'inline-flex h-14 w-full min-w-11 flex-col items-center justify-center gap-0.5 bg-accent-gold px-2 font-body text-[9px] font-semibold uppercase tracking-[0.1em] text-text-inverse shadow-gold transition duration-300 hover:brightness-110 active:scale-[0.98] md:h-11 md:flex-row md:text-xs md:tracking-[0.14em] ' + (!isAuthInitialized ? 'pointer-events-none cursor-wait opacity-70' : '')} onClick={(event) => { if (!isAuthInitialized) { event.preventDefault(); return; } if (!user) { event.preventDefault(); requestCheckoutAuthentication(); return; } const cart = useCartStore.getState(); const items = cart.items.filter((item) => isCustomerVisibleProduct(item.product)); trackCheckoutStarted({ items, value: total }); onCheckout?.(); }}><span>{COPY.cart.checkout}</span><span className="font-mono text-sm tracking-normal md:hidden">{formatPrice(total)}</span></Link>;
+  const checkout = <a href={ROUTES.checkout} aria-disabled={!isAuthInitialized} className={'inline-flex h-14 w-full min-w-11 flex-col items-center justify-center gap-0.5 bg-accent-gold px-2 font-body text-[9px] font-semibold uppercase tracking-[0.1em] text-text-inverse shadow-gold transition duration-300 hover:brightness-110 active:scale-[0.98] md:h-11 md:flex-row md:text-xs md:tracking-[0.14em] ' + (!isAuthInitialized ? 'pointer-events-none cursor-wait opacity-70' : '')} onClick={(event) => { if (!isAuthInitialized) { event.preventDefault(); return; } if (!user) { event.preventDefault(); requestCheckoutAuthentication(); return; } const cart = useCartStore.getState(); const items = cart.items.filter((item) => isCustomerVisibleProduct(item.product)); trackCheckoutStarted({ items, value: total }); onCheckout?.(); }}><span>{COPY.cart.checkout}</span><span className="font-mono text-sm tracking-normal md:hidden">{formatPrice(total)}</span></a>;
 
   return (
     <div className="border-t border-border pt-6">

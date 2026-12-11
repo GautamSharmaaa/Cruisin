@@ -103,6 +103,10 @@ export default function CheckoutPage(): ReactNode {
   const selectedAddress = addresses.find((address) => address._id === selectedAddressId) ?? addresses.find((address) => address.isDefault) ?? addresses[0];
   const [paymentMessage, setPaymentMessage] = useState('');
   const [fastrrStatusPath, setFastrrStatusPath] = useState('');
+  const [openingFastrr, setOpeningFastrr] = useState(false);
+  const fastrrOpening = useRef(false);
+  const fastrrEnabled = !assisted && fastrrConfig.data?.enabled === true;
+  const useFastrrPayment = fastrrEnabled && selectedPayment !== 'partial';
   const applyAddress = (address: AddressBookEntry, confirm = false): void => {
     setSelectedAddressId(address._id);
     setValue('fullName', address.fullName);
@@ -197,14 +201,18 @@ export default function CheckoutPage(): ReactNode {
   };
   const onSubmit = (data: CheckoutForm): void => { if (!user || fastrrStatusPath || fastrr.isPending) return; setPaymentMessage(''); const address = { fullName: data.fullName, phone: data.phone, line1: data.line1, line2: data.line2, city: data.city, state: data.state, postalCode: data.postalCode, country: data.country }; const paymentMode = data.paymentMethod === 'cod' ? 'cod' : data.paymentMethod === 'partial' ? 'partial' : 'online'; const metaInput = { items: visibleCartItems, value: orderTotal }; const metaEventId = getOrCreateCheckoutEventId(metaInput); checkout.mutate({ shippingAddress: address, billingAddress: address, paymentMethod: 'razorpay', paymentMode, shippingMethod: data.shippingMethod, logisticsQuoteId: logisticsQuote.data?.quoteId, metaEventId }, { onSuccess: (result) => { trackCheckoutPaymentSelected(metaInput, paymentMode === 'partial' ? 'online_partial' : paymentMode); const id = getOrderId(result.order); if (paymentMode === 'cod') { finish(result.order, 'success'); return; } const issue = checkoutPaymentSessionIssue(result, orderTotal, paymentMode); if (issue) { clearCheckoutAttempt(); setPaymentMessage(issue); return; } if (!result.payment?.id) { clearCheckoutAttempt(); setPaymentMessage('A payment session could not be created. Please retry.'); return; } void openRazorpay(id, result.payment.id, result.amountToPay, data).catch((error: unknown) => setPaymentMessage(error instanceof Error ? error.message : 'Secure checkout could not be opened.')); } }); };
   const startFastrr = (event: MouseEvent<HTMLButtonElement>): void => {
-    if (new URLSearchParams(window.location.search).get('fastrr') !== '1') {
-      // A full navigation applies the Fastrr CSP before loading its SDK.
+    const navigation = performance.getEntriesByType('navigation')[0];
+    const documentPath = navigation ? new URL(navigation.name).pathname : '';
+    if (documentPath !== ROUTES.checkout && new URLSearchParams(window.location.search).get('fastrr') !== '1') {
+      // A document navigation applies the checkout CSP after client-side entry.
       window.location.assign(ROUTES.checkout + '?fastrr=1&method=' + (selectedPayment === 'cod' ? 'cod' : 'online'));
       return;
     }
     const nativeEvent = event.nativeEvent;
     void handleSubmit(async data => {
-      if (assisted || !fastrrConfig.data?.enabled || data.paymentMethod === 'partial') return;
+      if (!fastrrEnabled || data.paymentMethod === 'partial' || fastrrOpening.current || fastrrStatusPath) return;
+      fastrrOpening.current = true;
+      setOpeningFastrr(true);
       setPaymentMessage('');
       try {
         const sdk = await loadFastrr();
@@ -221,8 +229,12 @@ export default function CheckoutPage(): ReactNode {
         if (!result.token) { router.push(status.pathname + status.search); return; }
         setFastrrStatusPath(status.pathname + status.search);
         sdk.addToCart(nativeEvent, result.token, { fallbackUrl: status.toString() });
+        trackCheckoutPaymentSelected({ items: visibleCartItems, value: orderTotal }, cod ? 'cod' : 'online');
       } catch (error) {
         setPaymentMessage(error instanceof Error ? error.message : COPY.checkout.fastrr.unavailable);
+      } finally {
+        fastrrOpening.current = false;
+        setOpeningFastrr(false);
       }
     })();
   };
@@ -232,12 +244,12 @@ export default function CheckoutPage(): ReactNode {
     if (value === selectedPayment) return;
     setValue('paymentMethod', value);
   };
-  const submitLabel = selectedPayment === 'cod'
+  const submitLabel = useFastrrPayment ? COPY.checkout.fastrr.continue : selectedPayment === 'cod'
     ? `Place COD order · ${formatPrice(orderTotal)}`
     : selectedPayment === 'partial'
       ? `Pay advance securely · ${formatPrice(orderTotal)}`
       : `Pay ${formatPrice(orderTotal)} securely`;
-  const pendingSubmitLabel = selectedPayment === 'cod'
+  const pendingSubmitLabel = openingFastrr ? COPY.checkout.fastrr.opening : selectedPayment === 'cod'
     ? COPY.checkout.creatingOrder
     : COPY.checkout.openingPayment;
   const itemCount = visibleCartItems.reduce((sum, item) => sum + item.quantity, 0);
@@ -248,12 +260,15 @@ export default function CheckoutPage(): ReactNode {
   const quoteMatchesCart = logisticsQuote.data?.cartVersion === cartVersion;
   const assistedCodAvailable = Boolean(paymentConfig.data?.codEnabled && orderTotal <= paymentConfig.data.maxCodOrderValue);
   const checkoutBusy = (assisted && (!assistedCodAvailable || selectedPayment !== 'cod'))
-    || checkout.isPending || fastrr.isPending || Boolean(fastrrStatusPath)
+    || checkout.isPending || openingFastrr || Boolean(fastrrStatusPath)
+    || (!assisted && fastrrConfig.isPending)
     || paymentConfig.isLoading
     || siteSettings.isLoading
     || logisticsQuote.isFetching
     || cartSyncStatus === 'syncing'
     || !quoteMatchesCart;
+  const submitCheckout = useFastrrPayment ? startFastrr : handleSubmit(onSubmit);
+  const submitting = checkout.isPending || openingFastrr;
   const savings = automaticDiscounts.totalDiscount;
   return <main className="min-h-dvh pb-28 md:px-6 md:py-28 lg:px-20 lg:py-32">
     <motion.div variants={staggerContainer} initial="initial" animate="animate" className="mx-auto max-w-[1440px]">
@@ -287,22 +302,17 @@ export default function CheckoutPage(): ReactNode {
           <section className="border-b border-border-subtle px-5 py-7 md:border-0 md:p-0"><OffersRewards bundleDiscount={automaticDiscounts.bundleDiscount} /></section>
           <section className="border-b border-border-subtle px-5 py-7 md:border-0 md:p-0" aria-labelledby="payment-heading">
             <h2 id="payment-heading" className="mb-4 text-[11px] font-semibold uppercase tracking-[0.18em] text-text-primary">Payment</h2>
-            {assisted ? <p className="text-sm text-text-secondary">{assistedCodAvailable ? CUSTOMER_ACCESS.codOnly : CUSTOMER_ACCESS.codUnavailable}</p> : <PaymentGateway value={selectedPayment} onChange={changePayment} config={paymentConfig.data} orderTotal={orderTotal} />}
+            {assisted ? <p className="text-sm text-text-secondary">{assistedCodAvailable ? CUSTOMER_ACCESS.codOnly : CUSTOMER_ACCESS.codUnavailable}</p> : <PaymentGateway value={selectedPayment} onChange={changePayment} config={paymentConfig.data} orderTotal={orderTotal} fastrrEnabled={fastrrEnabled} />}
           </section>
           {checkout.error || paymentMessage ? <p className="mx-5 text-sm text-danger md:mx-0" aria-live="polite">{paymentMessage || checkout.error?.message}</p> : null}
-          <section className="hidden md:block"><Button type="button" onClick={handleSubmit(onSubmit)} className="h-12 w-full text-xs font-semibold tracking-[0.14em]" disabled={!selectedAddress || checkoutBusy}>{selectedAddress ? checkout.isPending ? pendingSubmitLabel : submitLabel : 'Add delivery address first'}</Button></section>
-          {!assisted && fastrrConfig.data?.enabled && selectedPayment !== 'partial' && selectedAddress ? <section className="px-5 py-4 md:p-0">
-            <Button type="button" onClick={startFastrr} disabled={checkoutBusy} className="h-12 w-full">
-              {fastrr.isPending ? COPY.checkout.fastrr.opening : COPY.checkout.fastrr.continue}
-            </Button>
-            {fastrrStatusPath ? <Link href={fastrrStatusPath} className="mt-3 inline-flex text-sm text-accent-gold">{COPY.checkout.fastrr.checkStatus}</Link> : null}
-          </section> : null}
+          <section className="hidden md:block"><Button type="button" onClick={submitCheckout} className="h-12 w-full text-xs font-semibold tracking-[0.14em]" disabled={!selectedAddress || checkoutBusy}>{selectedAddress ? submitting ? pendingSubmitLabel : submitLabel : 'Add delivery address first'}</Button></section>
+          {fastrrStatusPath ? <Link href={fastrrStatusPath} className="mx-5 mt-3 inline-flex text-sm text-accent-gold md:mx-0">{COPY.checkout.fastrr.checkStatus}</Link> : null}
         </motion.div>
         <motion.div variants={cinematicPanel} className="hidden lg:block"><OrderSummary shippingMethod={selectedShipping} shippingSettings={siteSettings.data} shippingAmountOverride={shipping} codFee={codFee} /></motion.div>
       </div>
     </motion.div>
     <div className="fixed inset-x-0 bottom-0 z-[90] border-t border-border bg-background-primary/95 px-4 pb-[max(10px,env(safe-area-inset-bottom))] pt-3 backdrop-blur-xl md:hidden">
-      <div className="mx-auto grid max-w-lg grid-cols-[minmax(0,0.9fr)_minmax(0,1.25fr)] items-center gap-3"><div className="min-w-0"><motion.p key={orderTotal} initial={{ opacity: 0.4, y: 3 }} animate={{ opacity: 1, y: 0 }} className="truncate font-mono text-lg text-text-primary">{formatPrice(orderTotal)}</motion.p><p className={'mt-0.5 truncate text-[10px] uppercase tracking-[0.1em] ' + (savings > 0 ? 'text-success' : 'text-text-muted')}>{savings > 0 ? `You save ${formatPrice(savings)}` : selectedPayment === 'cod' && codFee > 0 ? `Includes ${formatPrice(codFee)} COD fee` : 'Taxes included'}</p></div>{selectedAddress ? <button type="button" onClick={handleSubmit(onSubmit)} disabled={checkoutBusy} className="h-14 bg-accent-gold px-3 text-[10px] font-semibold uppercase tracking-[0.13em] text-text-inverse disabled:cursor-wait disabled:opacity-60">{checkout.isPending ? pendingSubmitLabel : selectedPayment === 'cod' ? 'Place COD order →' : selectedPayment === 'partial' ? 'Pay advance →' : 'Pay securely →'}</button> : assisted ? null : <button type="button" onClick={() => setAddressSheetOpen(true)} className="h-14 bg-accent-gold px-3 text-[10px] font-semibold uppercase tracking-[0.13em] text-text-inverse">Add delivery address →</button>}</div>
+      <div className="mx-auto grid max-w-lg grid-cols-[minmax(0,0.9fr)_minmax(0,1.25fr)] items-center gap-3"><div className="min-w-0"><motion.p key={orderTotal} initial={{ opacity: 0.4, y: 3 }} animate={{ opacity: 1, y: 0 }} className="truncate font-mono text-lg text-text-primary">{formatPrice(orderTotal)}</motion.p><p className={'mt-0.5 truncate text-[10px] uppercase tracking-[0.1em] ' + (savings > 0 ? 'text-success' : 'text-text-muted')}>{savings > 0 ? `You save ${formatPrice(savings)}` : selectedPayment === 'cod' && codFee > 0 ? `Includes ${formatPrice(codFee)} COD fee` : 'Taxes included'}</p></div>{selectedAddress ? <button type="button" onClick={submitCheckout} disabled={checkoutBusy} className="h-14 bg-accent-gold px-3 text-[10px] font-semibold uppercase tracking-[0.13em] text-text-inverse disabled:cursor-wait disabled:opacity-60">{submitting ? pendingSubmitLabel : useFastrrPayment ? submitLabel : selectedPayment === 'cod' ? 'Place COD order →' : selectedPayment === 'partial' ? 'Pay advance →' : 'Pay securely →'}</button> : assisted ? null : <button type="button" onClick={() => setAddressSheetOpen(true)} className="h-14 bg-accent-gold px-3 text-[10px] font-semibold uppercase tracking-[0.13em] text-text-inverse">Add delivery address →</button>}</div>
     </div>
     <AddressBottomSheet readOnly={assisted} open={addressSheetOpen && (!assisted || addresses.length > 0)} onOpenChange={setAddressSheetOpen} addresses={addresses} selectedAddressId={selectedAddress?._id} customerName={user.name} customerPhone={user.phone} onAddressSelected={(address) => applyAddress(address, true)} />
   </main>;

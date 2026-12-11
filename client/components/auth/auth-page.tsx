@@ -188,6 +188,10 @@ export function AuthPage({ initialTab, presentation = 'page', initialMethod, red
     const redirect = redirectTo ?? searchParams.get('redirect') ?? searchParams.get('next');
     const destination = redirect?.startsWith('/') && !redirect.startsWith('//') ? redirect : destinationFor(user);
     onDismiss?.();
+    if (destination === ROUTES.checkout && window.location.pathname !== ROUTES.checkout) {
+      window.location.assign(destination);
+      return;
+    }
     router.push(destination);
   };
 

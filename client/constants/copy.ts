@@ -23,6 +23,7 @@ export const COPY = {
     openingPayment: 'Opening secure payment…',
     fastrr: {
       continue: 'Continue with Fastrr',
+      onlinePayment: 'Choose from the payment options available in Fastrr checkout.',
       opening: 'Opening Fastrr checkout…',
       unavailable: 'Fastrr checkout could not open. Try again or use standard checkout if available.',
       waiting: 'Waiting for Fastrr to confirm your order.',
