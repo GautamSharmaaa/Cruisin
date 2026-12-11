@@ -7,7 +7,7 @@ import {compactAuthQuery} from '@/lib/auth-presentation';
 import { useMobileAuthSheet } from '@/components/auth/mobile-auth-sheet-provider';
 import { DeliveryPrice } from '@/components/cart/delivery-price';
 import { COPY } from '@/constants/copy';
-import { ROUTES } from '@/constants/routes';
+import { BAG_CHECKOUT_URL } from '@/constants/routes';
 import { useCartRecommendations } from '@/hooks/useCartRecommendations';
 import { combinedCartDiscount, recommendationBundleDiscount } from '@/lib/bundle-discount';
 import { isCustomerVisibleProduct } from '@/lib/customer-state';
@@ -57,11 +57,11 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
     // the drawer is ever unmounted.
     onCheckout?.();
     window.setTimeout(() => {
-      openMobileAuth({ next: ROUTES.checkout });
+      openMobileAuth({ next: BAG_CHECKOUT_URL });
     }, 300);
   };
 
-  const checkout = <a href={ROUTES.checkout} aria-disabled={!isAuthInitialized} className={'inline-flex h-14 w-full min-w-11 flex-col items-center justify-center gap-0.5 bg-accent-gold px-2 font-body text-[9px] font-semibold uppercase tracking-[0.1em] text-text-inverse shadow-gold transition duration-300 hover:brightness-110 active:scale-[0.98] md:h-11 md:flex-row md:text-xs md:tracking-[0.14em] ' + (!isAuthInitialized ? 'pointer-events-none cursor-wait opacity-70' : '')} onClick={(event) => { if (!isAuthInitialized) { event.preventDefault(); return; } if (!user) { event.preventDefault(); requestCheckoutAuthentication(); return; } const cart = useCartStore.getState(); const items = cart.items.filter((item) => isCustomerVisibleProduct(item.product)); trackCheckoutStarted({ items, value: total }); onCheckout?.(); }}><span>{COPY.cart.checkout}</span><span className="font-mono text-sm tracking-normal md:hidden">{formatPrice(total)}</span></a>;
+  const checkout = <a href={BAG_CHECKOUT_URL} aria-disabled={!isAuthInitialized} className={'inline-flex h-14 w-full min-w-11 flex-col items-center justify-center gap-0.5 bg-accent-gold px-2 font-body text-[9px] font-semibold uppercase tracking-[0.1em] text-text-inverse shadow-gold transition duration-300 hover:brightness-110 active:scale-[0.98] md:h-11 md:flex-row md:text-xs md:tracking-[0.14em] ' + (!isAuthInitialized ? 'pointer-events-none cursor-wait opacity-70' : '')} onClick={(event) => { if (!isAuthInitialized) { event.preventDefault(); return; } if (!user) { event.preventDefault(); requestCheckoutAuthentication(); return; } const cart = useCartStore.getState(); const items = cart.items.filter((item) => isCustomerVisibleProduct(item.product)); trackCheckoutStarted({ items, value: total }); onCheckout?.(); }}><span>{COPY.cart.checkout}</span><span className="font-mono text-sm tracking-normal md:hidden">{formatPrice(total)}</span></a>;
 
   return (
     <div className="border-t border-border pt-6">
@@ -75,7 +75,7 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
       <div className="flex justify-between border-t border-border pt-5 font-mono text-xl text-accent-gold"><span className="font-body font-medium text-text-primary">{COPY.cart.total}</span><span>{formatPrice(total)}</span></div>
       </div>
       {mobileStickyCheckout ? <><div className="fixed inset-x-0 bottom-0 z-[130] grid grid-cols-2 gap-2 border-t border-border bg-background-primary/95 px-5 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 shadow-[0_-14px_36px_rgba(0,0,0,0.42)] backdrop-blur-xl md:hidden"><div className="grid h-14 place-items-center"><span className="brand-wordmark-script auth-wordmark-motion text-[36px] leading-none">Cruisin</span></div>{checkout}</div><div className="mt-5 hidden md:block">{checkout}</div></> : <div className="mt-5">{checkout}</div>}
-      <LoginRequiredModal open={prompt} onOpenChange={setPrompt} next={ROUTES.checkout} action="checkout" />
+      <LoginRequiredModal open={prompt} onOpenChange={setPrompt} next={BAG_CHECKOUT_URL} action="checkout" />
     </div>
   );
 }

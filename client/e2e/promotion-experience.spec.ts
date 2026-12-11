@@ -141,3 +141,42 @@ test.describe('Admin-controlled promotion storefront journey', () => {
     await expect(page.getByText('Coupon Code')).toBeVisible();
   });
 });
+
+for (const width of [1280, 390]) {
+  test(`Bag opens Fastrr directly at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await seedCart(page, true);
+    const sessions: unknown[] = [];
+    await page.route('https://checkout-ui.shiprocket.com/assets/js/channels/shopify.js', route => route.fulfill({
+      contentType: 'application/javascript',
+      body: "window.HeadlessCheckout = { addToCart() { document.body.append('Fastrr checkout opened'); } };"
+    }));
+    await page.route('**/api/v1/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      const reply = (data: unknown) => route.fulfill({ status: 200, json: envelope(data) });
+      if (path.endsWith('/fastrr/checkout/config')) return reply({ enabled: true, only: false, testDiscount: true });
+      if (path.endsWith('/auth/addresses')) return reply([{
+        _id: 'delivery-address', fullName: 'QA Customer', phone: '+919876543210', street: 'QA Street',
+        city: 'New Delhi', state: 'Delhi', country: 'India', pincode: '110001', isDefault: true
+      }]);
+      if (path.endsWith('/logistics/quotes')) return reply({
+        quoteId: 'qa-delivery-quote', cartVersion: 0, options: [{ code: 'standard', shippingCharge: 0 }]
+      });
+      if (path.endsWith('/cart/merge')) return reply({
+        items: [{ product: product.id, variant: product.variants[0].id, quantity: 1, price: 1000 }]
+      });
+      if (path.endsWith('/fastrr/checkout/session')) {
+        sessions.push(route.request().postDataJSON());
+        return reply({ orderId: 'test-order', state: 'pending', token: 'test-session' });
+      }
+      return apiRoute(route, null);
+    });
+    await page.goto('/cart');
+    await page.getByRole('link', { name: /Proceed to checkout/i }).click();
+    await expect(page.getByText('Fastrr checkout opened')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Checkout', exact: true })).toHaveCount(0);
+    expect(sessions).toEqual([expect.objectContaining({
+      logisticsQuoteId: 'qa-delivery-quote', expectedCartVersion: 0, paymentMode: 'online'
+    })]);
+  });
+}
