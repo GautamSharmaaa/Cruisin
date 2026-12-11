@@ -408,6 +408,7 @@ export interface OrderDto {
   shippingMethod?: 'standard' | 'express';
   paymentProvider?: 'razorpay' | 'stripe' | 'cod' | 'manual' | 'fastrr';
   fastrrReview?: boolean;
+  fastrrHostedDelivery?: boolean;
   paymentStatus: string;
   orderStatus: string;
   fulfillmentStatus?: string;

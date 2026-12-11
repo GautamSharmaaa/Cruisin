@@ -128,6 +128,12 @@ export const LogisticsController = {
       );
     },
   ),
+  linkFastrrShipment: asyncHandler(
+    async (req: Request, res: Response): Promise<void> => {
+      const shipment = await LogisticsService.linkFastrrShipment(String(req.params.orderId ?? ""));
+      res.json(new ApiResponse(shipment, shipment ? "Shiprocket shipment linked" : "Fastrr has not created this order in Shiprocket yet"));
+    },
+  ),
   createOrder: asyncHandler(
     async (req: Request, res: Response): Promise<void> => {
       res.json(

@@ -356,7 +356,7 @@ export function OrderDetailClient({ id }: OrderDetailClientProps): ReactNode {
       />
 
       <CancellationReview order={current} />
-      <OrderShippingPanel orderId={displayId} />
+      <OrderShippingPanel orderId={displayId} fastrrHosted={current.paymentProvider === "fastrr" && current.fastrrHostedDelivery === true} />
 
       <div className="grid gap-6 lg:grid-cols-3">
         <article className="border border-border bg-background-elevated p-6">

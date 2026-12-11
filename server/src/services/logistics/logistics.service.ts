@@ -335,33 +335,40 @@ export const LogisticsService = {
     const orders = await OrderModel.find({
       ...confirmedFastrrOrder,
       createdAt: { $gte: new Date(Date.now() - 14 * 24 * 60 * 60_000), $lte: new Date(Date.now() - 2 * 60_000) },
-    }).select("+fastrrOrderId").sort({ createdAt: -1 }).limit(50);
-    const provider = getLogisticsProvider();
+    }).select("_id").sort({ createdAt: -1 }).limit(50).lean();
     let linked = 0;
     for (const order of orders) {
       if (linked >= limit) break;
-      const current = await ShipmentModel.findOne({ order: order._id, shipmentType: "forward" }).select("providerOrderId providerShipmentId awb").lean();
-      if (current?.providerOrderId || current?.providerShipmentId || current?.awb) continue;
-      const references = [order.fastrrOrderId, order.orderNumber, String(order._id)].filter((value): value is string => Boolean(value));
-      for (const reference of references) {
-        const found = await provider.findOrderByReference(reference).catch((error: unknown) => {
-          logger.warn("Shiprocket lookup for a Fastrr order failed", { orderId: String(order._id), error });
-          return undefined;
-        });
-        if (!found) continue;
-        const shipment = await createFastrrShipmentRecord(order, found.channelOrderId ?? reference);
-        if (shipment && !shipment.providerOrderId) {
-          shipment.providerOrderId = found.providerOrderId;
-          await shipment.save();
-        }
-        if (shipment) {
-          await this.reconcileShiprocketShipment(String(shipment._id), "scheduled_reconciliation").catch(() => undefined);
-          linked += 1;
-        }
-        break;
-      }
+      if (await this.linkFastrrShipment(String(order._id)).catch(() => null)) linked += 1;
     }
     return linked;
+  },
+
+  /** Finds the Shiprocket order Fastrr created for one confirmed order and links it. Returns null when not found yet. */
+  async linkFastrrShipment(orderId: string) {
+    if (env.FASTRR_SHIPMENT_OWNER !== "fastrr") throw new ApiError(409, "Cruisin books shipments for Fastrr orders");
+    const order = await OrderModel.findOne({ _id: objectId(orderId), ...confirmedFastrrOrder }).select("+fastrrOrderId");
+    if (!order) throw new ApiError(404, "No confirmed Fastrr order was found");
+    const current = await ShipmentModel.findOne({ order: order._id, shipmentType: "forward" });
+    if (current?.providerOrderId || current?.providerShipmentId || current?.awb) return current;
+    const provider = getLogisticsProvider();
+    const references = [order.fastrrOrderId, order.orderNumber, String(order._id)].filter((value): value is string => Boolean(value));
+    for (const reference of references) {
+      const found = await provider.findOrderByReference(reference).catch((error: unknown) => {
+        logger.warn("Shiprocket lookup for a Fastrr order failed", { orderId, error });
+        return undefined;
+      });
+      if (!found) continue;
+      const shipment = await createFastrrShipmentRecord(order, found.channelOrderId ?? reference);
+      if (!shipment) return null;
+      if (!shipment.providerOrderId) {
+        shipment.providerOrderId = found.providerOrderId;
+        await shipment.save();
+      }
+      await this.reconcileShiprocketShipment(String(shipment._id), "scheduled_reconciliation").catch(() => undefined);
+      return ShipmentModel.findById(shipment._id);
+    }
+    return null;
   },
 
   async ensureDraftForOrder(

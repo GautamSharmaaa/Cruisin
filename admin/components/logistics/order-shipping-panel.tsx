@@ -14,7 +14,7 @@ import { formatPrice } from '@/lib/utils';
 const formatDate = (value?: string): string => value ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : 'Unavailable';
 const label = (value?: string): string => value ? value.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()) : 'Unavailable';
 
-export function OrderShippingPanel({ orderId }: { orderId: string }): ReactNode {
+export function OrderShippingPanel({ orderId, fastrrHosted = false }: { orderId: string; fastrrHosted?: boolean }): ReactNode {
   const shipments = useShipments({ orderId, limit: 10 });
   const action = useLogisticsAction();
   const me = useAdminMe();
@@ -32,7 +32,7 @@ export function OrderShippingPanel({ orderId }: { orderId: string }): ReactNode 
 
   return <article className="border border-border bg-background-elevated p-6">
     <h2 className="font-display text-xl">Shipping operations</h2>
-    <p className="mt-2 text-sm text-text-secondary">Create the Shiprocket order here. Complete courier, AWB, manifest and pickup manually in Shiprocket; Cruisin mirrors the result and keeps label/invoice printing available.</p>
+    {fastrrHosted ? <p className="mt-2 text-sm text-text-secondary">Fastrr creates this order in Shiprocket. Cruisin links the Shiprocket order, AWB and tracking on Shiprocket&apos;s first update, or checks every 5 minutes. Assign the courier in Shiprocket.</p> : <p className="mt-2 text-sm text-text-secondary">Create the Shiprocket order here. Complete courier, AWB, manifest and pickup manually in Shiprocket; Cruisin mirrors the result and keeps label/invoice printing available.</p>}
     <div className="mt-5 grid gap-5">
       {(shipments.data?.items ?? []).map((shipment) => <section key={shipment._id} className="border-l border-accent-gold pl-4">
         <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-mono text-xs text-accent-gold">{shipment.sourceOrderId}</p><h3 className="mt-1 text-lg text-text-primary">{label(shipment.shipmentStatus)}</h3></div>{shipment.providerOrderId || shipment.providerShipmentId ? <div className="flex flex-wrap gap-2">{canMutateShiprocket ? <Button className="min-h-9 px-4" onClick={() => setShipDialog(shipment)}>Ship <ExternalLink className="ml-2 h-3 w-3" /></Button> : null}{canSyncShiprocket ? <Button variant="secondary" className="min-h-9 px-4" onClick={() => runAction(`/admin/logistics/${shipment._id}/sync`, 'Synced just now')} disabled={action.isPending}><RefreshCw className={`mr-2 h-3 w-3 ${action.isPending ? 'animate-spin' : ''}`} />Sync now</Button> : null}{canMutateShiprocket ? <LogisticsDocumentButtons shipment={shipment} /> : null}</div> : null}</div>
@@ -53,7 +53,14 @@ export function OrderShippingPanel({ orderId }: { orderId: string }): ReactNode 
     </div>
     {notice ? <p role="status" className="mt-5 border border-success/40 bg-success/10 p-3 text-sm text-text-primary">{notice}</p> : null}
     {action.error ? <p role="alert" className="mt-5 border border-danger/40 bg-danger/10 p-3 text-sm text-danger">Sync failed — Retry: {action.error.message}</p> : null}
-    {!shipments.isLoading && !providerShipment && canMutateShiprocket ? <Button className="mt-5" onClick={() => runAction(`/admin/logistics/orders/${orderId}/create`, 'Shiprocket provider order created successfully.')} disabled={action.isPending}>{action.isPending ? 'Creating Shiprocket order…' : 'Create Shiprocket Order'}</Button> : null}
+    {!shipments.isLoading && !providerShipment && fastrrHosted && canSyncShiprocket ? <Button className="mt-5" variant="secondary" onClick={() => {
+      setNotice('');
+      action.mutate({ path: `/admin/logistics/orders/${orderId}/link-fastrr` }, { onSuccess: async () => {
+        const refreshed = await shipments.refetch();
+        setNotice((refreshed.data?.items ?? []).some((shipment) => shipment.providerOrderId || shipment.providerShipmentId) ? 'Linked to Shiprocket.' : 'Not in Shiprocket yet. Fastrr usually sends it within a few minutes.');
+      } });
+    }} disabled={action.isPending}>{action.isPending ? 'Searching Shiprocket…' : 'Find in Shiprocket'}</Button> : null}
+    {!shipments.isLoading && !providerShipment && !fastrrHosted && canMutateShiprocket ? <Button className="mt-5" onClick={() => runAction(`/admin/logistics/orders/${orderId}/create`, 'Shiprocket provider order created successfully.')} disabled={action.isPending}>{action.isPending ? 'Creating Shiprocket order…' : 'Create Shiprocket Order'}</Button> : null}
     <ShiprocketShipDialog open={Boolean(shipDialog)} pending={action.isPending} onClose={() => setShipDialog(null)} onSync={() => shipDialog && runAction(`/admin/logistics/${shipDialog._id}/sync`, 'Synced just now')} />
   </article>;
 }

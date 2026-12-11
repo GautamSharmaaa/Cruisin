@@ -34,6 +34,7 @@ adminLogisticsRouter.get('/:shipmentId/documents/:kind', requireRole(['admin', '
 adminLogisticsRouter.get('/:shipmentId/replacement-invoice', requireRole(['admin', 'superadmin']), validate({ params: shipmentIdParamSchema }), LogisticsController.replacementInvoice);
 adminLogisticsRouter.get('/:shipmentId', validate({ params: shipmentIdParamSchema }), LogisticsController.byId);
 adminLogisticsRouter.post('/sync', requireRole(['manager', 'admin', 'superadmin']), LogisticsController.bulkSync);
+adminLogisticsRouter.post('/orders/:orderId/link-fastrr', requireRole(['admin', 'superadmin', 'manager']), validate({ params: orderIdParamSchema }), LogisticsController.linkFastrrShipment);
 adminLogisticsRouter.post('/orders/:orderId/create', requireRole(['admin', 'superadmin']), validate({ params: orderIdParamSchema }), LogisticsController.createOrder);
 adminLogisticsRouter.post('/:shipmentId/package/confirm', requireRole(['manager', 'admin', 'superadmin']), validate({ params: shipmentIdParamSchema, body: packageConfirmationSchema }), LogisticsController.confirmPackage);
 adminLogisticsRouter.post('/:shipmentId/compare-couriers', requireRole(['manager', 'admin', 'superadmin']), validate({ params: shipmentIdParamSchema }), LogisticsController.compareCouriers);
