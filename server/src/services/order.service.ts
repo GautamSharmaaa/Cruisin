@@ -582,6 +582,14 @@ const validateExistingAttempt = (order: { checkoutRequestHash?: string | null; m
   }
 };
 
+const resumeFastrrAttempt = (order: Parameters<typeof fastrrSessionResponse>[0] &
+  Parameters<typeof validateExistingAttempt>[0] & { logisticsQuoteId?: string | null }, input: CheckoutInput) => {
+  // A refreshed delivery quote can have a new ID even when the customer's
+  // selection is unchanged. Reuse the original quote and total for this session.
+  validateExistingAttempt(order, { ...input, logisticsQuoteId: order.logisticsQuoteId ?? undefined });
+  return fastrrSessionResponse(order);
+};
+
 const releaseActiveReservation = async (orderId: string, outcome: 'failed' | 'cancelled', note: string, providerOrderId?: string): Promise<unknown | null> => withMongoTransaction(async (session) => {
   const query = OrderModel.findOne({ _id: orderId, stockReserved: true, amountPaid: 0, paymentStatus: { $in: ['pending', 'failed'] }, paymentSettlementStartedAt: { $exists: false } });
   if (session) query.session(session);
@@ -748,8 +756,7 @@ export const OrderService = {
     const existing = await OrderModel.findOne({ user: userId, checkoutIdempotencyKey: input.idempotencyKey }).select(fastrrPrivateFields);
     if (existing) {
       if (existing.paymentProvider !== 'fastrr') throw new ApiError(409, 'This attempt belongs to regular checkout');
-      validateExistingAttempt(existing, input);
-      return fastrrSessionResponse(existing);
+      return resumeFastrrAttempt(existing, input);
     }
 
     const client = fastrrClient();
@@ -824,8 +831,7 @@ export const OrderService = {
   async existingFastrrAttempt(userId: string, input: CheckoutInput) {
     const order = await OrderModel.findOne({ user: userId, checkoutIdempotencyKey: input.idempotencyKey, paymentProvider: 'fastrr' }).select(fastrrPrivateFields);
     if (!order) throw new ApiError(404, 'Checkout not found');
-    validateExistingAttempt(order, input);
-    return fastrrSessionResponse(order);
+    return resumeFastrrAttempt(order, input);
   },
 
   async fastrrOrderStatus(userId: string, orderId: string) {

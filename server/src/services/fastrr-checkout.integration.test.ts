@@ -124,6 +124,15 @@ describe('Fastrr order webhooks and settlement', () => {
       const again = await OrderService.startFastrr(String(user), input);
       expect(first).toEqual({ orderId: expect.any(String), state: 'pending', token: 'test-token' });
       expect(again).toEqual(first);
+      const refreshedQuote = { ...input, logisticsQuoteId: 'refreshed-quote' };
+      await expect(OrderService.startFastrr(String(user), refreshedQuote)).resolves.toEqual(first);
+      await expect(OrderService.existingFastrrAttempt(String(user), refreshedQuote)).resolves.toEqual(first);
+      await expect(OrderService.startFastrr(String(user), {
+        ...refreshedQuote, shippingAddress: { ...address, postalCode: '110002' }
+      })).rejects.toMatchObject({ statusCode: 409 });
+      await expect(OrderService.startFastrr(String(user), {
+        ...refreshedQuote, expectedCartVersion: 5
+      })).rejects.toMatchObject({ statusCode: 409 });
       expect(provider.createSession).toHaveBeenCalledTimes(1);
       expect(provider.createSession).toHaveBeenCalledWith(expect.objectContaining({
         discount: { amount: 1780.02, couponCode: 'TESTSRC' }
