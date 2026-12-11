@@ -169,12 +169,36 @@ for (const width of [1280, 390]) {
     await page.goto('/cart');
     await page.getByRole('link', { name: /Proceed to checkout/i }).click();
     await expect(page.getByText('Fastrr checkout opened')).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Checkout', exact: true })).toHaveCount(0);
+    await expect(page).toHaveURL(/\/cart$/);
+    await expect(page.getByText('Checkout is open in Fastrr.')).toHaveCount(0);
     expect(sessions).toEqual([expect.objectContaining({
       expectedCartVersion: 0, idempotencyKey: expect.any(String)
     })]);
     expect(sessions[0]).not.toHaveProperty('shippingAddress');
     expect(sessions[0]).not.toHaveProperty('logisticsQuoteId');
+  });
+
+  test(`Bag drawer opens a usable Fastrr checkout in place at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await seedCart(page, true);
+    await page.route('https://checkout-ui.shiprocket.com/assets/js/channels/shopify.js', route => route.fulfill({
+      contentType: 'application/javascript',
+      body: "window.HeadlessCheckout = { addToCart() { const b = document.createElement('button'); b.textContent = 'Pay in Fastrr'; b.onclick = () => { b.textContent = 'Fastrr received the tap'; }; b.style.cssText = 'position:fixed;inset:40% 40%;z-index:2147483647'; document.body.append(b); } };"
+    }));
+    await page.route('**/api/v1/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      const reply = (data: unknown) => route.fulfill({ status: 200, json: envelope(data) });
+      if (path.endsWith('/fastrr/checkout/config')) return reply({ enabled: true, only: true, hosted: true, testDiscount: false });
+      if (path.endsWith('/cart/merge')) return reply({ items: [{ product: product.id, variant: product.variants[0].id, quantity: 1, price: 1000 }] });
+      if (path.endsWith('/fastrr/checkout/hosted-session')) return reply({ orderId: 'test-order', state: 'pending', token: 'test-session' });
+      return apiRoute(route, null);
+    });
+    await page.goto('/shop');
+    await page.getByRole('button', { name: 'Cart', exact: true }).click();
+    await page.getByRole('dialog').getByRole('link', { name: /Proceed to checkout/i }).filter({ visible: true }).click();
+    await page.getByRole('button', { name: 'Pay in Fastrr' }).click();
+    await expect(page.getByRole('button', { name: 'Fastrr received the tap' })).toBeVisible();
+    await expect(page).toHaveURL(/\/shop$/);
   });
 
   for (const hosted of [true, false]) {

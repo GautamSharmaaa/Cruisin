@@ -23,9 +23,14 @@ const checkoutCsp = securityHeaders[0].value
   .replace("style-src 'self' 'unsafe-inline' https://accounts.google.com;", "style-src 'self' 'unsafe-inline' https://accounts.google.com https://checkout-ui.shiprocket.com;")
   .replace('connect-src ', 'connect-src https://checkout-api.shiprocket.com https://events.pickrr.com https://uptime2.fastrr.com ')
   .replace('frame-src ', 'frame-src https://checkout-ui.shiprocket.com https://fastrr-boost-ui.pickrr.com ');
+// The Bag (page and drawer) opens Fastrr in place, so its script, API and frames are allowed storefront-wide.
+const storefrontHeaders = securityHeaders.map(header =>
+  header.key === 'Content-Security-Policy' ? { ...header, value: checkoutCsp }
+    : header.key === 'Permissions-Policy' ? { ...header, value: 'camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.razorpay.com" "https://checkout-ui.shiprocket.com" "https://fastrr-boost-ui.pickrr.com")' }
+    : header);
 const nextConfig: NextConfig = {
   transpilePackages: ['@cruisin/ui'],
-  async headers() { return [{ source: '/(.*)', headers: securityHeaders }, {source:'/cms-preview/:path*',headers:[{key:'Content-Security-Policy',value:securityHeaders[0].value.replace("frame-ancestors 'self'",`frame-ancestors 'self' ${cmsAdminOrigin}`)},{key:'Cache-Control',value:'private, no-store'},{key:'Referrer-Policy',value:'no-referrer'},{key:'X-Robots-Tag',value:'noindex, nofollow'}]}, { source: '/checkout', headers: [{ key: 'Content-Security-Policy', value: checkoutCsp }, { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.razorpay.com" "https://checkout-ui.shiprocket.com" "https://fastrr-boost-ui.pickrr.com")' }] }]; },
+  async headers() { return [{ source: '/(.*)', headers: storefrontHeaders }, {source:'/cms-preview/:path*',headers:[{key:'Content-Security-Policy',value:securityHeaders[0].value.replace("frame-ancestors 'self'",`frame-ancestors 'self' ${cmsAdminOrigin}`)},{key:'Cache-Control',value:'private, no-store'},{key:'Referrer-Policy',value:'no-referrer'},{key:'X-Robots-Tag',value:'noindex, nofollow'}]}]; },
   async redirects() {
     return [{
       source: '/:path*',

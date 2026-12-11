@@ -1,5 +1,5 @@
 // Governed by .rules v1.0
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiRequestError } from '@/lib/api';
 import { getMetaAttribution } from '@/lib/meta-consent';
 import { isCustomerVisibleProduct } from '@/lib/customer-state';
@@ -64,6 +64,21 @@ export interface FastrrCheckoutResult {
   state: 'pending' | 'confirmed' | 'expired' | 'review';
   token?: string;
 }
+
+export interface FastrrCheckoutConfig {
+  enabled: boolean;
+  only?: boolean;
+  hosted?: boolean;
+  testDiscount?: boolean;
+}
+
+export const useFastrrCheckoutConfig = (userId: string | undefined, assisted: boolean) => useQuery({
+  queryKey: ['fastrr', 'checkout', userId],
+  enabled: Boolean(userId) && !assisted,
+  queryFn: async (): Promise<FastrrCheckoutConfig> => (await api.get<ApiEnvelope<FastrrCheckoutConfig>>('/fastrr/checkout/config')).data.data,
+  staleTime: 60_000,
+  retry: false
+});
 
 export const useFastrrCheckout = () => useMutation({
   mutationFn: async (input: CheckoutInput | { metaEventId?: string }): Promise<FastrrCheckoutResult> => {

@@ -24,7 +24,7 @@ import { Button } from '@/components/ui/button';
 import { CUSTOMER_ACCESS } from '@/constants/customer-access';
 import { COPY } from '@/constants/copy';
 import { BAG_CHECKOUT_URL, ROUTES } from '@/constants/routes';
-import { clearCheckoutAttempt, useCheckout, useFastrrCheckout } from '@/hooks/useCheckout';
+import { clearCheckoutAttempt, useCheckout, useFastrrCheckout, useFastrrCheckoutConfig } from '@/hooks/useCheckout';
 import { useAddressBook } from '@/hooks/useAccount';
 import { useSiteSettings } from '@/hooks/useMerchandising';
 import { useCartRecommendations } from '@/hooks/useCartRecommendations';
@@ -63,12 +63,7 @@ export default function CheckoutPage(): ReactNode {
   const assisted = useAuthStore((state) => state.assistedUntil !== null);
   const fastrr = useFastrrCheckout();
   const primarySignInLabel = useFastrrLoginConfig().data?.enabled ? COPY.auth.fastrr.signIn : COPY.auth.whatsapp.continue;
-  const fastrrConfig = useQuery({
-    queryKey: ['fastrr', 'checkout', user?.id],
-    enabled: Boolean(user) && !assisted,
-    queryFn: async () => (await api.get<ApiEnvelope<{ enabled: boolean; only?: boolean; hosted?: boolean; testDiscount?: boolean }>>('/fastrr/checkout/config')).data.data,
-    retry: false
-  });
+  const fastrrConfig = useFastrrCheckoutConfig(user?.id, assisted);
   const marketingConsent = useMarketingConsentId();
   const siteSettings = useSiteSettings();
   const addressBook = useAddressBook(Boolean(user));
@@ -119,12 +114,9 @@ export default function CheckoutPage(): ReactNode {
   // Otherwise the form stays, because Fastrr then needs Cruisin's quoted address and delivery charge.
   const directFastrr = fastrrEnabled && fastrrConfig.data?.hosted === true;
   useEffect(() => {
-    // Warm the SDK while auth and the bag finish syncing. The checkout CSP only applies to a /checkout document.
-    if (!directFastrr || !fastrrEnabled || window.location.pathname !== ROUTES.checkout) return;
-    const navigation = performance.getEntriesByType('navigation')[0];
-    if (navigation && new URL(navigation.name).pathname !== ROUTES.checkout) return;
-    loadFastrr().catch(() => undefined);
-  }, [directFastrr, fastrrEnabled]);
+    // Warm the SDK while auth and the bag finish syncing.
+    if (directFastrr) loadFastrr().catch(() => undefined);
+  }, [directFastrr]);
   const applyAddress = (address: AddressBookEntry, confirm = false): void => {
     setSelectedAddressId(address._id);
     setValue('fullName', address.fullName);
@@ -223,16 +215,6 @@ export default function CheckoutPage(): ReactNode {
   };
   const onSubmit = (data: CheckoutForm): void => { if (!user || fastrrStatusPath || fastrr.isPending) return; setPaymentMessage(''); const address = { fullName: data.fullName, phone: data.phone, line1: data.line1, line2: data.line2, city: data.city, state: data.state, postalCode: data.postalCode, country: data.country }; const paymentMode = data.paymentMethod === 'cod' ? 'cod' : data.paymentMethod === 'partial' ? 'partial' : 'online'; const metaInput = { items: visibleCartItems, value: orderTotal }; const metaEventId = getOrCreateCheckoutEventId(metaInput); checkout.mutate({ shippingAddress: address, billingAddress: address, paymentMethod: 'razorpay', paymentMode, shippingMethod: data.shippingMethod, logisticsQuoteId: logisticsQuote.data?.quoteId, metaEventId }, { onSuccess: (result) => { trackCheckoutPaymentSelected(metaInput, paymentMode === 'partial' ? 'online_partial' : paymentMode); const id = getOrderId(result.order); if (paymentMode === 'cod') { finish(result.order, 'success'); return; } const issue = checkoutPaymentSessionIssue(result, orderTotal, paymentMode); if (issue) { clearCheckoutAttempt(); setPaymentMessage(issue); return; } if (!result.payment?.id) { clearCheckoutAttempt(); setPaymentMessage('A payment session could not be created. Please retry.'); return; } void openRazorpay(id, result.payment.id, result.amountToPay, data).catch((error: unknown) => setPaymentMessage(error instanceof Error ? error.message : 'Secure checkout could not be opened.')); } }); };
   const startFastrr = (nativeEvent: Event): void => {
-    const navigation = performance.getEntriesByType('navigation')[0];
-    const documentPath = navigation ? new URL(navigation.name).pathname : '';
-    if (documentPath !== ROUTES.checkout && new URLSearchParams(window.location.search).get('fastrr') !== '1') {
-      // A document navigation applies the checkout CSP after client-side entry.
-      const destination = new URL(entry === 'bag' ? BAG_CHECKOUT_URL : ROUTES.checkout, window.location.origin);
-      destination.searchParams.set('fastrr', '1');
-      destination.searchParams.set('method', selectedPayment === 'cod' ? 'cod' : 'online');
-      window.location.assign(destination.toString());
-      return;
-    }
     const open = async (data?: CheckoutForm): Promise<void> => {
       if (!fastrrEnabled || data?.paymentMethod === 'partial' || fastrrOpening.current || fastrrStatusPath) return;
       fastrrOpening.current = true;
