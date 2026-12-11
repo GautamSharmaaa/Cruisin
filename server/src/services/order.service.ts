@@ -598,6 +598,14 @@ const resumeHostedFastrrCheckout = (
     ? response : { ...response, token: undefined };
 };
 
+const isExpiredUnpaidFastrrSession = (
+  order: NonNullable<Awaited<ReturnType<typeof activeFastrrCheckout>>>,
+  details: FastrrOrderDetails,
+  now: Date
+): boolean => Boolean(order.fastrrSessionExpiresAt && order.fastrrSessionExpiresAt <= now &&
+  ['CREATED', 'INITIATED', 'FAILED'].includes(details.status) &&
+  (details.payment_status == null || details.payment_status === 'Failed') && !(details.payments ?? []).length);
+
 const releaseActiveReservation = async (orderId: string, outcome: 'failed' | 'cancelled', note: string, providerOrderId?: string): Promise<unknown | null> => withMongoTransaction(async (session) => {
   const query = OrderModel.findOne({ _id: orderId, stockReserved: true, amountPaid: 0, paymentStatus: { $in: ['pending', 'failed'] }, paymentSettlementStartedAt: { $exists: false } });
   if (session) query.session(session);
@@ -782,7 +790,21 @@ export const OrderService = {
       if (cart) {
         enforceCartVersion(cart, input.expectedCartVersion);
         const pending = await activeFastrrCheckout(userId);
-        if (pending) return resumeHostedFastrrCheckout(pending, cart);
+        if (pending) {
+          if (pending.paymentStatus === 'pending' && !pending.fastrrReview && pending.fastrrOrderId &&
+              pending.fastrrSessionExpiresAt && pending.fastrrSessionExpiresAt <= new Date()) {
+            const details = await fastrrClient().fetchOrder(pending.fastrrOrderId);
+            if (isExpiredUnpaidFastrrSession(pending, details, new Date())) {
+              const released = await releaseActiveReservation(String(pending._id), 'cancelled', 'Fastrr confirmed no payment after checkout expired');
+              if (!released || (await activeFastrrCheckout(userId))) return resumeHostedFastrrCheckout(pending, cart);
+            } else {
+              await this.finalizeFastrr(String(pending._id), details);
+              return { orderId: String(pending._id), state: 'pending' as const };
+            }
+          } else {
+            return resumeHostedFastrrCheckout(pending, cart);
+          }
+        }
       }
     }
 
@@ -919,8 +941,7 @@ export const OrderService = {
       return true;
     }
     await this.finalizeFastrr(id, details);
-    if (details.status !== 'SUCCESS' && order.fastrrSessionExpiresAt &&
-        order.fastrrSessionExpiresAt.getTime() + fastrrGraceMs <= now.getTime()) {
+    if (isExpiredUnpaidFastrrSession(order, details, now)) {
       await releaseActiveReservation(id, 'cancelled', 'Fastrr checkout expired without an accepted order; stock released');
       await OrderModel.updateOne({ _id: id }, { $unset: { fastrrNextSyncAt: 1, fastrrToken: 1 } });
     }

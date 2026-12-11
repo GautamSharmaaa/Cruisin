@@ -151,19 +151,22 @@ describe('Fastrr order webhooks and settlement', () => {
         orderId: first.orderId, state: 'pending', token: undefined
       });
       await CartModel.updateOne({ user }, { $set: { version: 4 } });
-      await OrderService.finalizeFastrr(first.orderId, {
-        order_id: id, status: 'SUCCESS', payment_type: 'PREPAID', payment_status: 'Success',
-        shipping_plan: 'Standard', shipping_charges: 0, subtotal_price: 1798, total_discount: 1780.02,
-        total_amount_payable: 17.98, cart_data: { items: provider.createSession.mock.calls[0]![0].items.map(
-          (item: { variantId: number; quantity: number }) => ({ variant_id: String(item.variantId), quantity: item.quantity })
-        ) }, shipping_address: providerAddress,
-        payments: [{ txn_id: 'test-quoted-payment', amount_received: 17.98, payment_status: 'Success' }]
+      await OrderModel.updateOne({ _id: first.orderId }, {
+        $set: { fastrrSessionExpiresAt: new Date(Date.now() - 1_000) }
       });
-      await CartModel.create({ user, version: 5, expiresAt: new Date(Date.now() + 60_000), items: [{ product: product._id, variant, price: 1, quantity: 1 }] });
+      provider.fetchOrder.mockResolvedValue({ order_id: id, status: 'INITIATED', payment_status: 'Pending' });
+      await expect(OrderService.startFastrr(String(user), { idempotencyKey: 'fastrr-hosted-attempt', expectedCartVersion: 4 })).resolves.toMatchObject({
+        orderId: first.orderId, state: 'pending'
+      });
+      expect(provider.createSession).toHaveBeenCalledTimes(1);
+      provider.fetchOrder.mockResolvedValue({ order_id: id, status: 'INITIATED', payment_status: null, payments: null });
+      await CartModel.updateOne({ user }, { $set: { version: 5, 'items.0.quantity': 1 } });
       const hostedId = new Types.ObjectId().toString();
       provider.createSession.mockResolvedValue({ token: 'hosted-token', expires_at: new Date(Date.now() + 60_000).toISOString(), data: { order_id: hostedId } });
       const hosted = { idempotencyKey: 'fastrr-hosted-attempt', expectedCartVersion: 5 };
       const direct = await OrderService.startFastrr(String(user), hosted);
+      expect(direct).toMatchObject({ token: 'hosted-token' });
+      expect(await OrderModel.findById(first.orderId).lean()).toMatchObject({ orderStatus: 'cancelled', stockReserved: false });
       await expect(OrderService.startFastrr(String(user), hosted)).resolves.toEqual(direct);
       expect(await OrderModel.findById(direct.orderId).lean()).toMatchObject({
         fastrrHostedDelivery: true, orderStatus: 'pending', total: 8.99
