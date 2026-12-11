@@ -107,7 +107,7 @@ const envSchema = z.object({
   FASTRR_API_SECRET: optionalSecret,
   FASTRR_WEBHOOK_TOKEN: z.preprocess(value => value === '' ? undefined : value, z.string().regex(/^[A-Za-z0-9_-]{43,128}$/).optional()),
   FASTRR_CHECKOUT_CUSTOMER_IDS: z.string().regex(/^(?:[a-f0-9]{24}(?:,[a-f0-9]{24})*)?$/).default(''),
-  FASTRR_SHIPMENT_OWNER: z.enum(['unconfirmed', 'cruisin']).default('unconfirmed'),
+  FASTRR_SHIPMENT_OWNER: z.enum(['unconfirmed', 'cruisin', 'fastrr']).default('unconfirmed'),
   SHIPROCKET_MODE: z.enum(['mock', 'live-readonly', 'live']).default('mock'),
   SHIPROCKET_ALLOW_LIVE_READS: envBoolean(false),
   SHIPROCKET_ALLOW_LIVE_DOCUMENTS: envBoolean(false),

@@ -373,7 +373,9 @@ export const LogisticsService = {
     if (shipment.providerOrderId && shipment.providerShipmentId)
       return shipment;
     if (env.FASTRR_SHIPMENT_OWNER !== 'cruisin' && await OrderModel.exists({ _id: shipment.order, paymentProvider: 'fastrr' })) {
-      throw new ApiError(409, 'Confirm Fastrr shipment ownership before booking a courier');
+      throw new ApiError(409, env.FASTRR_SHIPMENT_OWNER === 'fastrr'
+        ? 'Fastrr creates the shipment for this order. Use its existing shipment for tracking.'
+        : 'Confirm Fastrr shipment ownership before booking a courier');
     }
     if (shipment.shipmentStatus === "pending_provider")
       throw new ApiError(409, "Provider order creation is already in progress");

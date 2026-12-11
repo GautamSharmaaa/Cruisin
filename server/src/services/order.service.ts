@@ -69,7 +69,7 @@ export const fastrrCheckoutOnly = (): boolean => env.APP_ENV === 'production' &&
 export const fastrrTestDiscount = (userId: string): boolean => env.FASTRR_TESTSRC_ENABLED && isFastrrPilotCustomer(userId);
 
 export const canStartFastrrCheckout = (userId: string): boolean => Boolean(
-  env.APP_ENV === 'production' && env.FASTRR_CHECKOUT_ENABLED && env.FASTRR_CATALOG_ENABLED && env.FASTRR_SHIPMENT_OWNER === 'cruisin' &&
+  env.APP_ENV === 'production' && env.FASTRR_CHECKOUT_ENABLED && env.FASTRR_CATALOG_ENABLED && env.FASTRR_SHIPMENT_OWNER !== 'unconfirmed' &&
   env.FASTRR_API_KEY && env.FASTRR_API_SECRET && env.FASTRR_WEBHOOK_TOKEN && env.CLIENT_URL.startsWith('https://') &&
   userId && (fastrrCheckoutOnly() || isFastrrPilotCustomer(userId))
 );
@@ -202,7 +202,8 @@ const prepareFulfillment = async (orderId: string): Promise<void> => {
   if (!logisticsConfig.enabled) return;
   try {
     await LogisticsService.ensureDraftForOrder(orderId);
-    const order = await OrderModel.findById(orderId).select('paymentMode').lean();
+    const order = await OrderModel.findById(orderId).select('paymentMode paymentProvider').lean();
+    if (order?.paymentProvider === 'fastrr' && env.FASTRR_SHIPMENT_OWNER !== 'cruisin') return;
     const {PhysicalUnitModel}=await import('../models/physical-unit.model.js');if(await PhysicalUnitModel.exists({order:orderId}))return;
     if (shouldAutoCreateProviderOrder(order?.paymentMode)) {
       await LogisticsJobService.enqueue('create_order', { orderId }, `create-order:${orderId}`);

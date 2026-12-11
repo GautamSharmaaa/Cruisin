@@ -8,6 +8,7 @@ import { LogisticsJobModel } from '../models/logistics-job.model.js';
 import { FastrrCatalogIdModel } from '../models/fastrr-catalog-id.model.js';
 import { ProductModel } from '../models/product.model.js';
 import { SiteSettingsModel } from '../models/site-settings.model.js';
+import { ShipmentModel } from '../models/shipment.model.js';
 import type { FastrrOrderDetails } from './fastrr-checkout-client.js';
 
 const provider = vi.hoisted(() => ({ fetchOrder: vi.fn(), createSession: vi.fn() }));
@@ -54,7 +55,8 @@ afterAll(async () => {
   await Promise.all([
     OrderModel.deleteMany({ user: { $in: users } }),
     CartModel.deleteMany({ user: { $in: users } }),
-    LogisticsJobModel.deleteMany({ dedupeKey: { $in: orderIds.map(id => 'order-created:' + id) } })
+    ShipmentModel.deleteMany({ order: { $in: orderIds } }),
+    LogisticsJobModel.deleteMany({ dedupeKey: { $in: orderIds.flatMap(id => ['order-created:' + id, 'create-order:' + id]) } })
   ]);
   await mongoose.disconnect();
 });
@@ -106,7 +108,7 @@ describe('Fastrr order webhooks and settlement', () => {
     try {
       Object.assign(settings, {
         APP_ENV: 'production', FASTRR_CATALOG_ENABLED: true, FASTRR_CHECKOUT_ENABLED: true,
-        FASTRR_CHECKOUT_CUSTOMER_IDS: String(user), FASTRR_TESTSRC_ENABLED: true, FASTRR_SHIPMENT_OWNER: 'cruisin', CLIENT_URL: 'https://cruisin.example'
+        FASTRR_CHECKOUT_CUSTOMER_IDS: String(user), FASTRR_TESTSRC_ENABLED: true, FASTRR_SHIPMENT_OWNER: 'fastrr', CLIENT_URL: 'https://cruisin.example'
       });
       await CartModel.create({ user, version: 4, expiresAt: new Date(Date.now() + 60_000), items: [{ product: product._id, variant, price: 1, quantity: 2 }] });
       provider.createSession.mockResolvedValue({ token: 'test-token', expires_at: new Date(Date.now() + 60_000).toISOString(), data: { order_id: id } });
@@ -167,6 +169,40 @@ describe('Fastrr order webhooks and settlement', () => {
     await OrderService.finalizeFastrr(order.id, details);
     expect(await OrderModel.findById(order.id).lean()).toMatchObject({ orderStatus: 'placed', paymentStatus: 'cod_pending', amountPaid: 0, amountDue: 948 });
     expect(await CartModel.exists({ _id: cart._id })).not.toBeNull();
+  });
+
+  it('prepares local tracking without booking a duplicate Fastrr-owned shipment', async () => {
+    const { logisticsConfig } = await import('../config/logistics.js');
+    const { LogisticsService } = await import('./logistics/logistics.service.js');
+    const { order, details } = await fixture();
+    const originalConfig = { ...logisticsConfig };
+    const originalOwner = settings.FASTRR_SHIPMENT_OWNER;
+    const [item] = order.items;
+    try {
+      await ProductModel.create({
+        _id: item!.product, title: 'Fastrr fulfillment test', slug: 'fastrr-fulfillment-' + order.id,
+        description: 'Test', richDescription: 'Test', category: new Types.ObjectId(), basePrice: 899,
+        variants: [{ _id: item!.variant, sku: 'FASTRR-FULFILLMENT-' + order.id, size: 'M', color: 'Black', colorHex: '#000000', price: 899, stock: 5 }]
+      });
+      Object.assign(logisticsConfig, { enabled: true, autoCreateOrder: true });
+      settings.FASTRR_SHIPMENT_OWNER = 'fastrr';
+      await OrderService.finalizeFastrr(order.id, details);
+      await OrderModel.updateOne({ _id: order._id }, {
+        $set: { confirmationEmailSentAt: new Date(), customerSnapshotSynchronizedAt: new Date() }
+      });
+      await OrderService.processOrderCreatedOutbox(order.id);
+      const draft = await ShipmentModel.findOne({ order: order._id, shipmentType: 'forward' }).lean();
+      expect(draft).toMatchObject({ shipmentStatus: 'draft', sourceOrderId: order.orderNumber ?? order.id });
+      expect(await LogisticsJobModel.exists({ dedupeKey: 'create-order:' + order.id })).toBeNull();
+      await expect(LogisticsService.createProviderOrder(String(draft?._id))).rejects.toMatchObject({
+        statusCode: 409,
+        message: 'Fastrr creates the shipment for this order. Use its existing shipment for tracking.'
+      });
+    } finally {
+      settings.FASTRR_SHIPMENT_OWNER = originalOwner;
+      Object.assign(logisticsConfig, originalConfig);
+      await ProductModel.deleteOne({ _id: item!.product });
+    }
   });
 
   it('holds mismatched captures for review and restricts status to the order owner', async () => {
