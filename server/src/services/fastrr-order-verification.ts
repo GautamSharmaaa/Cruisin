@@ -60,13 +60,15 @@ export function verifyFastrrOrder(order: CheckoutSnapshot, details: FastrrOrderD
     return { state: 'review' as const, reason: 'Fastrr did not confirm a valid delivery address for this order' };
   }
   const plan = details.shipping_plan?.trim().toLowerCase();
-  const method: 'standard' | 'express' | undefined = plan === 'standard' || plan === 'express' ? plan : undefined;
+  // Fastrr names hosted delivery plans itself (e.g. "Standard Delivery"); the label is informational there.
+  const method: 'standard' | 'express' | undefined = plan === 'standard' || plan === 'express' ? plan
+    : hosted ? (plan?.includes('express') ? 'express' : 'standard') : undefined;
   const shippingCharge = paise(details.shipping_charges);
   const codCharge = paise(details.cod_charges ?? 0)!;
   const total = paise(details.total_amount_payable);
   if (!method || shippingCharge === undefined || total === undefined ||
       (!hosted && (method !== order.shippingMethod || shippingCharge !== paise(order.shipping) || codCharge !== paise(order.codFee))) ||
-      (hosted && ((!cod && codCharge > 0) || (cod && order.couponCode === 'TESTSRC'))) ||
+      (hosted && !cod && codCharge > 0) ||
       paise(details.subtotal_price) !== paise(order.subtotal) ||
       paise(details.total_discount ?? 0) !== paise(order.discount) ||
       total !== (hosted ? paise(order.subtotal)! - paise(order.discount)! + shippingCharge + codCharge : paise(order.total))) {

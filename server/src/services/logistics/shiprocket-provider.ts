@@ -553,6 +553,13 @@ export class ShiprocketProvider implements LogisticsProvider {
     return { cancelled: true, status: typeof response.message === 'string' ? response.message : 'Cancelled' };
   }
 
+  public async findOrderByReference(reference: string): Promise<{ providerOrderId: string; channelOrderId?: string } | undefined> {
+    const response = await this.client.get('/orders', processingReturnsSchema, { page: 1, per_page: 20, search: reference });
+    const match = response.data.find((order) => [stringValue(order, ['channel_order_id']), stringValue(order, ['id', 'order_id'])].includes(reference));
+    const providerOrderId = match ? stringValue(match, ['id', 'order_id']) : undefined;
+    return providerOrderId ? { providerOrderId, channelOrderId: stringValue(match, ['channel_order_id']) } : undefined;
+  }
+
   public async findReturnBySourceOrderId(sourceOrderId: string): Promise<CreateReturnResult | undefined> {
     const response = await this.client.get('/orders/processing/return', processingReturnsSchema, {
       page: 1,

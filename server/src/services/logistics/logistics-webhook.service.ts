@@ -48,7 +48,13 @@ const findShipment = async (input: { awb?: string; providerShipmentId?: string; 
     const shipment = await ShipmentModel.findOne({ providerOrderId: input.providerOrderId });
     if (shipment) return shipment;
   }
-  return input.sourceOrderId ? ShipmentModel.findOne({ sourceOrderId: input.sourceOrderId }) : null;
+  if (input.sourceOrderId) {
+    const shipment = await ShipmentModel.findOne({ sourceOrderId: input.sourceOrderId });
+    if (shipment) return shipment;
+  }
+  // Fastrr-created shipments have no local record until Shiprocket first reports them.
+  const { LogisticsService } = await import('./logistics.service.js');
+  return LogisticsService.adoptFastrrShipment(input.sourceOrderId);
 };
 
 export const LogisticsWebhookService = {

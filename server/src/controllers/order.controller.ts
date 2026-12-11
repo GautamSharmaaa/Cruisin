@@ -42,6 +42,7 @@ export const OrderController = {
     finishPerformanceFlow('checkout', res);
     res.status(201).json(new ApiResponse(result, 'COD order placed'));
   }),
+  fastrrRecheck: asyncHandler(async (req: Request, res: Response): Promise<void> => { const order = await OrderService.recheckFastrr(String(req.params.id ?? ''), req.user?.userId ?? ''); res.json(new ApiResponse(order, 'Re-checking with Fastrr')); }),
   markCodPaid: asyncHandler(async (req: Request, res: Response): Promise<void> => { const order = await OrderService.markCollectionPaid(String(req.params.id ?? ''), req.user?.userId ?? '', false); res.json(new ApiResponse(order, 'COD payment marked paid')); }),
   markPartialPaid: asyncHandler(async (req: Request, res: Response): Promise<void> => { const order = await OrderService.markCollectionPaid(String(req.params.id ?? ''), req.user?.userId ?? '', true); res.json(new ApiResponse(order, 'Remaining balance marked paid')); }),
   syncRefund: asyncHandler(async (req: Request, res: Response): Promise<void> => { const order = await OrderService.syncLatestRefund(String(req.params.id ?? '')); res.json(new ApiResponse(order, 'Refund status synchronized')); }),

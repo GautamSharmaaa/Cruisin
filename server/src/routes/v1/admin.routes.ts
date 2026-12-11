@@ -53,6 +53,7 @@ adminRouter.get('/orders/:id/delete-eligibility', validate({ params: idParamSche
 adminRouter.delete('/orders/:id', requireRole(['superadmin']), validate({ params: idParamSchema, body: orderPermanentDeleteSchema }), OrderController.permanentlyDelete);
 adminRouter.patch('/orders/:id/status', requireRole(['manager', 'admin', 'superadmin']), validate({ params: idParamSchema, body: orderStatusSchema }), OrderController.updateStatus);
 adminRouter.patch('/orders/:id/shipping-address', requireRole(['admin', 'superadmin']), validate({ params: idParamSchema, body: adminShippingAddressSchema }), OrderController.updateShippingAddress);
+adminRouter.post('/orders/:id/fastrr-recheck', requireRole(['admin', 'superadmin']), validate({ params: idParamSchema }), OrderController.fastrrRecheck);
 adminRouter.post('/orders/:id/mark-cod-paid', requireRole(['admin', 'superadmin']), validate({ params: idParamSchema }), OrderController.markCodPaid);
 adminRouter.post('/orders/:id/mark-partial-paid', requireRole(['admin', 'superadmin']), validate({ params: idParamSchema }), OrderController.markPartialPaid);
 adminRouter.post('/orders/:id/refund', requireRole(['admin', 'superadmin']), validate({ params: idParamSchema, body: refundSchema }), PaymentController.refund);

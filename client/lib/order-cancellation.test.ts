@@ -9,6 +9,10 @@ describe('order cancellation helpers', () => {
     expect(canCustomerCancel({ orderStatus: 'cancelled' })).toBe(false);
   });
 
+  it('sends Fastrr orders to support instead of cancelling online', () => {
+    expect(canCustomerCancel({ orderStatus: 'confirmed', paymentProvider: 'fastrr' })).toBe(false);
+  });
+
   it('requires at least ten characters when Other is selected', () => {
     expect(cancellationDetailsAreValid('changed_mind', '')).toBe(true);
     expect(cancellationDetailsAreValid('other', 'Too short')).toBe(false);

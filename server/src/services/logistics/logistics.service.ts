@@ -268,7 +268,102 @@ const assertDocumentUrl = (url: string): void => {
   }
 };
 
+
+const confirmedFastrrOrder = {
+  paymentProvider: "fastrr",
+  paymentStatus: { $in: ["paid", "cod_pending"] },
+  orderStatus: { $nin: ["pending", "cancelled"] },
+};
+
+type OrderDocument = InstanceType<typeof OrderModel>;
+
+const createFastrrShipmentRecord = async (order: OrderDocument, reference: string) => {
+  const existing = await ShipmentModel.findOne({ order: order._id, shipmentType: "forward" });
+  if (existing) return existing;
+  const packageMeasurement = await calculatePackage(await loadPackageLines(order.items));
+  try {
+    const shipment = await ShipmentModel.create({
+      order: order._id,
+      shipmentType: "forward",
+      sourceOrderId: reference,
+      pickupLocation: logisticsConfig.pickupLocation ?? "Shiprocket",
+      package: packageMeasurement,
+      shippingChargeCollected: order.shipping,
+      shippingMode: "unknown",
+      idempotencyKey: `forward:${order._id}`,
+    });
+    if (order.fulfillmentStatus === "unfulfilled") {
+      order.fulfillmentStatus = "pending_logistics";
+      await order.save();
+    }
+    await audit({
+      action: "shipment_draft_created",
+      actorType: "system",
+      order: order._id,
+      shipment: shipment._id,
+      newValue: { source: "fastrr", package: packageMeasurement },
+    });
+    return shipment;
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && (error as { code?: number }).code === 11000) {
+      return ShipmentModel.findOne({ order: order._id, shipmentType: "forward" });
+    }
+    throw error;
+  }
+};
+
 export const LogisticsService = {
+  /**
+   * When Fastrr owns shipping, Shiprocket creates the shipment and Cruisin never books one.
+   * The first Shiprocket event that names a confirmed Fastrr order (by Fastrr ID, Cruisin ID
+   * or order number) creates the local forward shipment record so AWB and tracking attach.
+   */
+  async adoptFastrrShipment(reference: string | undefined) {
+    if (!reference || env.FASTRR_SHIPMENT_OWNER !== "fastrr") return null;
+    const candidates: Array<Record<string, unknown>> = [{ fastrrOrderId: reference }, { orderNumber: reference }];
+    if (/^[a-f0-9]{24}$/i.test(reference)) candidates.push({ _id: objectId(reference) });
+    const order = await OrderModel.findOne({ ...confirmedFastrrOrder, $or: candidates });
+    return order ? createFastrrShipmentRecord(order, reference) : null;
+  },
+
+  /**
+   * Fallback when no Shiprocket webhook names a Fastrr order: search Shiprocket for recent
+   * confirmed Fastrr orders that still lack a local shipment, then pull AWB and status.
+   */
+  async linkFastrrShipments(limit = 10): Promise<number> {
+    if (env.FASTRR_SHIPMENT_OWNER !== "fastrr") return 0;
+    const orders = await OrderModel.find({
+      ...confirmedFastrrOrder,
+      createdAt: { $gte: new Date(Date.now() - 14 * 24 * 60 * 60_000), $lte: new Date(Date.now() - 2 * 60_000) },
+    }).select("+fastrrOrderId").sort({ createdAt: -1 }).limit(50);
+    const provider = getLogisticsProvider();
+    let linked = 0;
+    for (const order of orders) {
+      if (linked >= limit) break;
+      const current = await ShipmentModel.findOne({ order: order._id, shipmentType: "forward" }).select("providerOrderId providerShipmentId awb").lean();
+      if (current?.providerOrderId || current?.providerShipmentId || current?.awb) continue;
+      const references = [order.fastrrOrderId, order.orderNumber, String(order._id)].filter((value): value is string => Boolean(value));
+      for (const reference of references) {
+        const found = await provider.findOrderByReference(reference).catch((error: unknown) => {
+          logger.warn("Shiprocket lookup for a Fastrr order failed", { orderId: String(order._id), error });
+          return undefined;
+        });
+        if (!found) continue;
+        const shipment = await createFastrrShipmentRecord(order, found.channelOrderId ?? reference);
+        if (shipment && !shipment.providerOrderId) {
+          shipment.providerOrderId = found.providerOrderId;
+          await shipment.save();
+        }
+        if (shipment) {
+          await this.reconcileShiprocketShipment(String(shipment._id), "scheduled_reconciliation").catch(() => undefined);
+          linked += 1;
+        }
+        break;
+      }
+    }
+    return linked;
+  },
+
   async ensureDraftForOrder(
     orderId: string,
     createdBy?: string,

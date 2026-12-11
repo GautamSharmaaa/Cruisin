@@ -34,8 +34,16 @@ export const startDurableJobProcessor = (pollMilliseconds = 1_000): (() => void)
     }).catch(() => logger.error('Fastrr order reconciliation failed')).finally(() => { fastrrRunning = false; });
   }, 10_000) : undefined;
   fastrr?.unref();
+  let fastrrShipmentsRunning = false;
+  const fastrrShipments = env.FASTRR_SHIPMENT_OWNER === 'fastrr' ? setInterval(() => {
+    if (stopped || fastrrShipmentsRunning) return;
+    fastrrShipmentsRunning = true;
+    void import('./logistics/logistics.service.js').then(({ LogisticsService }) => LogisticsService.linkFastrrShipments())
+      .catch(() => logger.error('Fastrr shipment linking failed')).finally(() => { fastrrShipmentsRunning = false; });
+  }, 5 * 60_000) : undefined;
+  fastrrShipments?.unref();
   const timer = setInterval(() => { void tick(); }, pollMilliseconds);
   timer.unref();
   void tick();
-  return () => { stopped = true; clearInterval(timer); clearInterval(alerts); if (fastrr) clearInterval(fastrr); };
+  return () => { stopped = true; clearInterval(timer); clearInterval(alerts); if (fastrr) clearInterval(fastrr); if (fastrrShipments) clearInterval(fastrrShipments); };
 };

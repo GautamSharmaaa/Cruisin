@@ -193,7 +193,8 @@ const notifyOrderConfirmation = async (orderId: string): Promise<void> => {
   const order = await OrderModel.findById(orderId).lean();
   if (!order?.user) return;
   const user = await UserModel.findById(order.user).lean();
-  if (!user?.email) return;
+  // Shiprocket phone sign-ins get a placeholder address until the shopper adds a real email.
+  if (!user?.email || user.email.endsWith('@phone.cruisin.local')) return;
   await sendEmail({ to: user.email, subject: 'Cruisin order confirmed', text: `Your Cruisin order ${order.orderNumber ?? orderId} is confirmed.`, html: `<p>Your Cruisin order <strong>${order.orderNumber ?? orderId}</strong> is confirmed.</p>` });
 };
 
@@ -948,6 +949,21 @@ export const OrderService = {
     return true;
   },
 
+  async recheckFastrr(orderId: string, adminId: string) {
+    // Staff resolved the reason for review (e.g. a Fastrr setting); verify the order against Fastrr again.
+    const order = await OrderModel.findOneAndUpdate({
+      _id: orderId, paymentProvider: 'fastrr', fastrrReview: true, orderStatus: 'pending', stockReserved: true,
+      fastrrOrderId: { $exists: true }
+    }, {
+      $unset: { fastrrReview: 1 },
+      $set: { fastrrNextSyncAt: new Date(), fulfillmentStatus: 'unfulfilled' },
+      $push: { timeline: { status: 'fastrr_recheck', timestamp: new Date(), note: 'Re-checking with Fastrr after admin review' } }
+    }, { new: true });
+    if (!order) throw new ApiError(409, 'Only a pending Fastrr order in review can be re-checked');
+    logger.info('Fastrr order re-check requested', { orderId, adminId });
+    return normalizeOrderRead(order.toObject());
+  },
+
   async flagFastrrReview(orderId: string, reason: string) {
     await OrderModel.updateOne({
       _id: orderId, paymentProvider: 'fastrr', orderStatus: { $in: ['pending', 'cancelled'] }, fastrrReview: { $ne: true }
@@ -1342,6 +1358,10 @@ export const OrderService = {
     if (!order) throw new ApiError(404, 'Order not found');
     if (!order.user || String(order.user) !== userId) throw new ApiError(403, 'Order access denied');
     if (order.paymentProvider === 'fastrr' && order.orderStatus === 'pending') throw new ApiError(409, 'This Fastrr checkout is awaiting payment verification');
+    // Fastrr and Shiprocket keep their own copy of this order; cancelling only in Cruisin would still ship it.
+    if (order.paymentProvider === 'fastrr' && env.FASTRR_SHIPMENT_OWNER === 'fastrr' && order.orderStatus !== 'cancelled') {
+      throw new ApiError(409, 'Contact Cruisin support to cancel this order');
+    }
     if (order.orderStatus === 'cancelled') return order;
     if (!customerCancellableStatuses.has(order.orderStatus)) throw new ApiError(409, 'This order can no longer be cancelled online');
     const cancelledAt = new Date();
@@ -1368,8 +1388,12 @@ export const OrderService = {
     if (!order) throw new ApiError(404, 'Order not found');
     if (order.paymentProvider === 'fastrr' && order.orderStatus === 'pending') throw new ApiError(409, 'Check the Fastrr payment before cancelling this order');
     if (order.orderStatus === 'cancelled') return order;
+    const fastrrShipped = order.paymentProvider === 'fastrr' && env.FASTRR_SHIPMENT_OWNER === 'fastrr';
+    if (fastrrShipped && await ShipmentModel.exists({ order: order._id, shipmentType: 'forward', awb: { $exists: true, $ne: null }, shipmentStatus: { $ne: 'cancelled' } })) {
+      throw new ApiError(409, 'Cancel the shipment first. That cancels it in Shiprocket and then cancels this order.');
+    }
     const cancelledAt = new Date();
-    const details = note?.trim();
+    const details = [note?.trim(), fastrrShipped ? 'Also cancel this order in the Shiprocket panel: Fastrr created it there.' : ''].filter(Boolean).join(' — ') || undefined;
     const cancellation = { requestedBy: 'admin', reasonCode: 'admin_cancelled', reason: 'Cancelled by Cruisin', details, requestedAt: cancelledAt, cancelledAt, refundStatus: order.amountPaid > 0 ? 'required' : 'not_required', refundAmount: order.refundAmount ?? 0 };
     reconcileCancellationRefundState({ amountPaid: order.amountPaid, refunds: order.refunds, cancellation } as CancellationRefundOrder);
     const cancelled = await cancelOrderWithCompensation({

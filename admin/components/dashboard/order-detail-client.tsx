@@ -459,9 +459,28 @@ export function OrderDetailClient({ id }: OrderDetailClientProps): ReactNode {
               : 'Razorpay refunds can be created and synchronized here.'}
           </p>
           <div className="mt-4 grid gap-3">
-            {current.fastrrReview ? <p className="text-sm text-danger">
-              Fastrr reported an order that needs review. Check the order timeline and Fastrr dashboard before fulfillment.
-            </p> : null}
+            {current.fastrrReview ? <>
+              <p className="text-sm text-danger">
+                Fastrr reported an order that needs review. Check the order timeline and Fastrr dashboard before fulfillment.
+              </p>
+              {current.orderStatus === "pending" ? (
+                <Button
+                  variant="secondary"
+                  onClick={() =>
+                    paymentAction.mutate(
+                      { id: displayId, action: "fastrr-recheck" },
+                      {
+                        onSuccess: () =>
+                          setOperationNotice("Re-checking with Fastrr. Refresh in a minute to see the result."),
+                      },
+                    )
+                  }
+                  disabled={paymentAction.isPending}
+                >
+                  Re-check with Fastrr
+                </Button>
+              ) : null}
+            </> : null}
             {current.paymentMode === "cod" &&
             !["paid", "cod_collected"].includes(current.paymentStatus) ? (
               <p className="border-l-2 border-accent-gold pl-3 text-xs leading-5 text-text-secondary">
