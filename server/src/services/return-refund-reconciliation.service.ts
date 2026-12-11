@@ -99,7 +99,7 @@ export const ReturnRefundReconciliationService = {
             }
           }
         },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean();
       if (updated) matched.push({ requestId: String(updated._id), requestNumber: updated.requestNumber, providerRefundId: refund.providerRefundId, status: updated.refundStatus });
     }

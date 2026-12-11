@@ -76,7 +76,7 @@ const ensureCart = async (owner: Record<string, string>) => {
   return await CartModel.findOneAndUpdate(
     owner,
     { $setOnInsert: { ...owner, items: [], expiresAt: cartExpiry(), version: 0 } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 };
 
@@ -117,7 +117,7 @@ const mutateItems = async (
       $unset: { couponCode: 1 },
       $inc: { version: 1 }
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!updated) return throwStaleCart(owner);
   return updated.populate('items.product');
@@ -247,7 +247,7 @@ export const CartService = {
         },
         $inc: { version: 1 }
       },
-      { new: true }
+      { returnDocument: 'after' }
     ));
     if (!updated) return throwStaleCart(owner);
     const authoritativeCart = await updated.populate('items.product');
@@ -276,7 +276,7 @@ export const CartService = {
         $unset: { couponCode: 1 },
         $inc: { version: 1 }
       },
-      { new: true }
+      { returnDocument: 'after' }
     ));
     if (!updated) return throwStaleCart(owner);
     return updated.populate('items.product');

@@ -131,7 +131,7 @@ const product = async (stock = 5) => {
   const category = await CategoryModel.findOneAndUpdate(
     { slug: `ops-${run}` },
     { $setOnInsert: { name: "Operations fixture", slug: `ops-${run}` } },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: "after" },
   );
   const p = await ProductModel.create({
     title: "Operations Test Product",

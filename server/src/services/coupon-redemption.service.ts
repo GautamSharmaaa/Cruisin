@@ -71,7 +71,7 @@ export const reserveCouponRedemption = async (input: {
   const counter = await CouponUsageCounterModel.findOneAndUpdate(
     { customer, coupon: couponId, usedCount: { $lt: limit } },
     { $inc: { usedCount: 1, nextSequence: 1 } },
-    { new: true, ...options(input.session) }
+    { returnDocument: 'after', ...options(input.session) }
   );
   if (!counter) throw new ApiError(409, 'This coupon has already been used on this account');
   const now = new Date();
@@ -108,7 +108,7 @@ export const releaseCouponRedemption = async (orderId: string, session?: ClientS
   const redemption = await CouponRedemptionModel.findOneAndUpdate(
     { order: orderId, status: { $in: ['reserved', 'confirmed'] } },
     { $set: { status: 'released', releasedAt: new Date() }, $unset: { expiresAt: 1 } },
-    { new: true, ...options(session) }
+    { returnDocument: 'after', ...options(session) }
   );
   if (!redemption) return false;
   await Promise.all([

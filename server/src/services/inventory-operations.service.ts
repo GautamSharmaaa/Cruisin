@@ -144,7 +144,7 @@ export const applyStockApproval = async (
         "variants.$.damagedStock": data.damagedDelta,
       },
     },
-    { new: true, session },
+    { returnDocument: "after", session },
   );
   if (!updated)
     throw new ApiError(

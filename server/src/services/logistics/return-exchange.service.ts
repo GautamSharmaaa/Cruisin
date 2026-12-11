@@ -147,7 +147,7 @@ const ensureReverseShipment = async (request: {
         ]
       },
       { $set: { shipmentStatus: 'pending_provider' }, $unset: { lastProviderError: 1 } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!shipment) throw new ApiError(409, 'Reverse pickup creation is already in progress');
   } else {
@@ -260,7 +260,7 @@ const ensureReplacementShipment = async (requests: ReplacementRequestInput[], ad
         ]
       },
       { $set: { shipmentStatus: shipment.providerShipmentId ? 'provider_order_created' : 'pending_provider' }, $unset: { lastProviderError: 1 } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!shipment) throw new ApiError(409, 'Replacement shipment creation is already in progress');
   } else {
@@ -389,7 +389,7 @@ const initializeReturnPayment = async (request: HydratedDocument<ReturnRequestDo
   const claimed = await ReturnRequestModel.findOneAndUpdate(
     { _id: request._id, handlingFeeProviderOrderId: { $exists: false }, handlingFeePaymentStatus: { $in: ['pending', 'failed'] } },
     { $set: { handlingFeePaymentStatus: 'initializing' } },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!claimed) {
     const current = await ReturnRequestModel.findById(request._id);
@@ -427,7 +427,7 @@ const submitPaidReturn = async (providerOrderId: string, paymentReference: strin
       status: 'requested'
     },
     $push: { history: { action: 'requested', note: 'Return handling fee verified', createdAt: new Date() } }
-  }, { new: true });
+  }, { returnDocument: 'after' });
   if (updated) {
     await LogisticsNotificationService.emit({ eventType: 'return_submitted', orderId: String(updated.order), entityReference: String(updated._id), dedupeKey: `return_submitted:return:${updated._id}` });
     return updated;
@@ -442,7 +442,7 @@ const exchangePaymentResponse = (request: { _id: unknown; requestNumber: string;
 const initializeExchangePayment = async (request: HydratedDocument<import('../../models/exchange-request.model.js').ExchangeRequestDocument> | null) => {
   if (!request) throw new ApiError(404, 'Exchange request not found');
   if (request.handlingFeePaymentStatus === 'paid' || request.handlingFeeProviderOrderId) return exchangePaymentResponse(request);
-  const claimed = await ExchangeRequestModel.findOneAndUpdate({ _id: request._id, handlingFeeProviderOrderId: { $exists: false }, handlingFeePaymentStatus: { $in: ['pending', 'failed'] } }, { $set: { handlingFeePaymentStatus: 'initializing' } }, { new: true });
+  const claimed = await ExchangeRequestModel.findOneAndUpdate({ _id: request._id, handlingFeeProviderOrderId: { $exists: false }, handlingFeePaymentStatus: { $in: ['pending', 'failed'] } }, { $set: { handlingFeePaymentStatus: 'initializing' } }, { returnDocument: 'after' });
   if (!claimed) throw new ApiError(409, 'Exchange payment initialization is already in progress');
   try {
     const payment = await PaymentService.getProvider('razorpay').createOrder(claimed.handlingFee, 'INR', { purpose: 'exchange_handling_fee', exchangeRequestId: String(claimed._id), exchangeRequestNumber: claimed.requestNumber });
@@ -452,7 +452,7 @@ const initializeExchangePayment = async (request: HydratedDocument<import('../..
     return exchangePaymentResponse(claimed);
   } catch (error) { claimed.handlingFeePaymentStatus = 'failed'; await claimed.save(); throw error; }
 };
-const submitPaidExchange = async (providerOrderId: string, paymentReference: string, customerId: string) => ExchangeRequestModel.findOneAndUpdate({ handlingFeeProviderOrderId: providerOrderId, customer: objectId(customerId), handlingFeePaymentStatus: { $ne: 'paid' } }, { $set: { handlingFeePaymentStatus: 'paid', handlingFeePaymentReference: paymentReference, handlingFeePaidAt: new Date(), status: 'requested' }, $push: { history: { action: 'requested', note: 'Exchange handling fee verified', createdAt: new Date() } } }, { new: true });
+const submitPaidExchange = async (providerOrderId: string, paymentReference: string, customerId: string) => ExchangeRequestModel.findOneAndUpdate({ handlingFeeProviderOrderId: providerOrderId, customer: objectId(customerId), handlingFeePaymentStatus: { $ne: 'paid' } }, { $set: { handlingFeePaymentStatus: 'paid', handlingFeePaymentReference: paymentReference, handlingFeePaidAt: new Date(), status: 'requested' }, $push: { history: { action: 'requested', note: 'Exchange handling fee verified', createdAt: new Date() } } }, { returnDocument: 'after' });
 
 type RefundDestinationInput =
   | { method: 'original_payment' }
@@ -542,7 +542,7 @@ const saveRefundDestination = async (
       $set: { refundDestination, refundStatus },
       $push: { history: { action, note: `${input.method.replaceAll('_', ' ')} · ${String(refundDestination.verificationStatus)}`, ...(actor.role === 'customer' ? {} : { admin: objectId(actor.id) }), createdAt: now } }
     },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('+refundDestination.encryptedDetails');
   if (!updated) throw new ApiError(409, 'The refund destination can no longer be changed');
   const fullUpi = updated.refundDestination?.method === 'upi' && updated.refundDestination.encryptedDetails
@@ -912,7 +912,7 @@ export const ReturnExchangeService = {
       const claimed = await ReturnRequestModel.findOneAndUpdate(
         { _id: request._id, status: 'refund_window_open', refundStatus: { $in: ['ready', 'failed'] }, 'refundDestination.verificationStatus': 'verified' },
         { $set: { refundStatus: 'initializing' } },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (!claimed) throw new ApiError(409, 'This product refund is already being initialized');
       request = claimed;
@@ -975,7 +975,7 @@ export const ReturnExchangeService = {
               'refundDestination.verificationStatus': 'verified', 'refundDestination.verifiedAt': new Date()
             }
           },
-          { new: true }
+          { returnDocument: 'after' }
         ).select('+refundDestination.encryptedDetails');
       } catch (error) {
         if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: number }).code === 11000) throw new ApiError(409, 'This UPI transaction reference is already attached to another refund');
@@ -1052,7 +1052,7 @@ export const ReturnExchangeService = {
     const request = await ReturnRequestModel.findOneAndUpdate(
       { productRefundReference: providerRefundId, refundStatus: { $ne: status } },
       { $set: { refundStatus: status, ...(status === 'processed' ? { status: 'refunded' } : {}) }, $push: { history: { action: status === 'processed' ? 'refunded' : 'refund_failed', note: `Razorpay refund ${status}`, createdAt: new Date() } } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!request) return false;
     if (status === 'processed') await LogisticsNotificationService.emit({
@@ -1067,7 +1067,7 @@ export const ReturnExchangeService = {
     if (!request.originalItem) throw new ApiError(409, 'Exchange request item data is missing');
     if (input.action === 'approve' && request.status === 'requested') {
       await withMongoTransaction(async session=>{
-        const claimed=await ExchangeRequestModel.findOneAndUpdate({_id:request._id,status:'requested',inventoryReserved:{$ne:true}},{$set:{inventoryReserved:true,status:'inventory_reserved'}},{new:true,session});if(!claimed)throw new ApiError(409,'Exchange was already processed');
+        const claimed=await ExchangeRequestModel.findOneAndUpdate({_id:request._id,status:'requested',inventoryReserved:{$ne:true}},{$set:{inventoryReserved:true,status:'inventory_reserved'}},{returnDocument: 'after',session});if(!claimed)throw new ApiError(409,'Exchange was already processed');
         const tracked=await ProductModel.exists({_id:request.originalItem!.product,variants:{$elemMatch:{_id:request.requestedVariant,unitTracked:true}}}).session(session??null);
         if(tracked){const replacement=await OrderModel.findOne({_id:request.replacementOrder,user:request.customer,stockReserved:true,orderStatus:{$in:['pending','placed','confirmed','processing']}}).session(session??null);const count=await PhysicalUnitModel.countDocuments({exchange:request._id,order:request.replacementOrder,variant:request.requestedVariant,state:'RESERVED'}).session(session??null);if(!replacement||count!==request.originalItem!.quantity)throw new ApiError(409,'Tracked exchange requires linked reserved replacement units');return true;}
         const reserved=await ProductModel.updateOne({_id:request.originalItem!.product,variants:{$elemMatch:{_id:request.requestedVariant,enabled:{$ne:false},stock:{$gte:request.originalItem!.quantity}}}},{$inc:{'variants.$.stock':-request.originalItem!.quantity,'variants.$.stockRevision':1}},{session});if(!reserved.modifiedCount)throw new ApiError(409,'Replacement is no longer in stock');
@@ -1119,7 +1119,7 @@ export const ReturnExchangeService = {
       request.qualityCheckedAt = new Date();
     } else if (input.action === 'quality_check_failed' && request.status === 'warehouse_received') {
       await withMongoTransaction(async session=>{
-        const claimed=await ExchangeRequestModel.findOneAndUpdate({_id:request._id,status:'warehouse_received'},{$set:{inventoryReserved:false,status:'quality_check_failed',qualityCheckedAt:new Date()}},{new:false,session});if(!claimed)throw new ApiError(409,'Exchange inspection was already processed');
+        const claimed=await ExchangeRequestModel.findOneAndUpdate({_id:request._id,status:'warehouse_received'},{$set:{inventoryReserved:false,status:'quality_check_failed',qualityCheckedAt:new Date()}},{returnDocument: 'before',session});if(!claimed)throw new ApiError(409,'Exchange inspection was already processed');
         if(claimed.inventoryReserved&&claimed.replacementOrder){const linked=await OrderModel.findById(claimed.replacementOrder).session(session??null);if(linked?.stockReserved)throw new ApiError(409,'Cancel the linked replacement through the authorized order workflow before failing inspection');return true;}
         if(claimed.inventoryReserved){const changed=await ProductModel.updateOne({_id:request.originalItem!.product,'variants._id':request.requestedVariant},{$inc:{'variants.$.stock':request.originalItem!.quantity,'variants.$.stockRevision':1}},{session});if(!changed.modifiedCount)throw new ApiError(409,'Replacement variant missing');await recordOrderStockMovement([{product:request.originalItem!.product,variant:request.requestedVariant,quantity:request.originalItem!.quantity}],1,'exchange_reservation_release',request.id,session);}return true;
       });

@@ -133,7 +133,7 @@ export const EmployeeAuthService = {
       const employee = await EmployeeModel.findOneAndUpdate(
         { _id: id, version },
         { $set: changes, $inc: { version: 1, sessionVersion: 1 } },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!employee)
         throw new ApiError(409, "Employee changed; reload before saving");
@@ -207,7 +207,7 @@ export const EmployeeAuthService = {
         attempts: { $lt: 5 },
       },
       { $inc: { attempts: 1 } },
-      { new: true },
+      { returnDocument: "after" },
     ).select("+codeHash");
     const expected = digest("otp", `${challengeId}:${code}`);
     if (
@@ -237,7 +237,7 @@ export const EmployeeAuthService = {
           expiresAt: { $gt: new Date() },
         },
         { $set: { usedAt: new Date() } },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!used) throw new ApiError(401, "Code invalid or expired");
       const employee = await EmployeeModel.findOne({

@@ -297,7 +297,7 @@ export const EmployeeTaskService = {
               }
             : {}),
         },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!updated) throw new ApiError(409, "Task changed; reload");
       await audit(
@@ -370,7 +370,7 @@ export const EmployeeTaskService = {
             },
           },
         },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!updated) throw new ApiError(409, "Task changed; reload");
       if (destination === "SUBMITTED")

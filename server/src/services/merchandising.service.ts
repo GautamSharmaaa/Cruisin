@@ -266,7 +266,7 @@ const seedCategoryNode = async (seed: CategorySeed, parent: { _id: unknown; path
         breadcrumb
       }
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   ).lean();
   const children = typeof seed === 'string' ? [] : seed.children ?? [];
   for (const [index, child] of children.entries()) {
@@ -326,7 +326,7 @@ const seedSiteSettings = async (): Promise<void> => {
   await SiteSettingsModel.findOneAndUpdate(
     { singletonKey: 'global' },
     { $setOnInsert: { singletonKey: 'global', ...siteSettingsDefaults } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 };
 
@@ -355,7 +355,7 @@ const seedMenuCardsAndPromos = async (): Promise<void> => {
           isVisible: true
         }
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
   }
 
@@ -445,7 +445,7 @@ export const MerchandisingService = {
   },
 
   async updateNavigationItem(id: string, input: MerchandisingInput): Promise<unknown> {
-    const item = await NavigationItemModel.findByIdAndUpdate(id, input, { new: true, runValidators: true });
+    const item = await NavigationItemModel.findByIdAndUpdate(id, input, { returnDocument: 'after', runValidators: true });
     if (!item) throw new ApiError(404, 'Navigation item not found');
     return item;
   },
@@ -473,7 +473,7 @@ export const MerchandisingService = {
   },
 
   async updateColumn(id: string, input: MerchandisingInput): Promise<unknown> {
-    const column = await MegaMenuColumnModel.findByIdAndUpdate(id, input, { new: true, runValidators: true });
+    const column = await MegaMenuColumnModel.findByIdAndUpdate(id, input, { returnDocument: 'after', runValidators: true });
     if (!column) throw new ApiError(404, 'Mega menu column not found');
     return column;
   },
@@ -493,7 +493,7 @@ export const MerchandisingService = {
   },
 
   async updateLink(id: string, input: MerchandisingInput): Promise<unknown> {
-    const link = await MegaMenuLinkModel.findByIdAndUpdate(id, input, { new: true, runValidators: true });
+    const link = await MegaMenuLinkModel.findByIdAndUpdate(id, input, { returnDocument: 'after', runValidators: true });
     if (!link) throw new ApiError(404, 'Mega menu link not found');
     return link;
   },
@@ -512,7 +512,7 @@ export const MerchandisingService = {
   },
 
   async updateCollectionCard(id: string, input: MerchandisingInput): Promise<unknown> {
-    const card = await MegaMenuCollectionCardModel.findByIdAndUpdate(id, input, { new: true, runValidators: true });
+    const card = await MegaMenuCollectionCardModel.findByIdAndUpdate(id, input, { returnDocument: 'after', runValidators: true });
     if (!card) throw new ApiError(404, 'Mega menu collection card not found');
     return card;
   },
@@ -528,11 +528,11 @@ export const MerchandisingService = {
 
   async upsertPromo(input: MerchandisingInput): Promise<unknown> {
     const navItemId = String(input.navItemId ?? '');
-    return MegaMenuPromoModel.findOneAndUpdate({ navItemId }, input, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
+    return MegaMenuPromoModel.findOneAndUpdate({ navItemId }, input, { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true });
   },
 
   async updatePromo(id: string, input: MerchandisingInput): Promise<unknown> {
-    const promo = await MegaMenuPromoModel.findByIdAndUpdate(id, input, { new: true, runValidators: true });
+    const promo = await MegaMenuPromoModel.findByIdAndUpdate(id, input, { returnDocument: 'after', runValidators: true });
     if (!promo) throw new ApiError(404, 'Mega menu promo not found');
     return promo;
   },
@@ -567,14 +567,14 @@ export const MerchandisingService = {
   },
 
   async updateCollection(id: string, input: MerchandisingInput): Promise<unknown> {
-    const collection = await CollectionModel.findByIdAndUpdate(id, input, { new: true, runValidators: true });
+    const collection = await CollectionModel.findByIdAndUpdate(id, input, { returnDocument: 'after', runValidators: true });
     if (!collection) throw new ApiError(404, 'Collection not found');
     markCatalogueStale();
     return collection;
   },
 
   async removeCollection(id: string): Promise<void> {
-    const collection = await CollectionModel.findByIdAndUpdate(id, { isVisible: false }, { new: true });
+    const collection = await CollectionModel.findByIdAndUpdate(id, { isVisible: false }, { returnDocument: 'after' });
     if (!collection) throw new ApiError(404, 'Collection not found');
     markCatalogueStale();
   },
@@ -599,11 +599,11 @@ export const MerchandisingService = {
   async upsertPageSettings(input: MerchandisingInput): Promise<unknown> {
     const pageType = String(input.pageType ?? '');
     const pageSlug = String(input.pageSlug ?? 'index').toLowerCase();
-    return PageSettingsModel.findOneAndUpdate({ pageType, pageSlug }, input, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
+    return PageSettingsModel.findOneAndUpdate({ pageType, pageSlug }, input, { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true });
   },
 
   async updatePageSettings(id: string, input: MerchandisingInput): Promise<unknown> {
-    const settings = await PageSettingsModel.findByIdAndUpdate(id, input, { new: true, runValidators: true });
+    const settings = await PageSettingsModel.findByIdAndUpdate(id, input, { returnDocument: 'after', runValidators: true });
     if (!settings) throw new ApiError(404, 'Page settings not found');
     return settings;
   },
@@ -614,7 +614,7 @@ export const MerchandisingService = {
   },
 
   async updateSiteSettings(input: MerchandisingInput): Promise<unknown> {
-    return SiteSettingsModel.findOneAndUpdate({ singletonKey: 'global' }, { ...input, singletonKey: 'global' }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
+    return SiteSettingsModel.findOneAndUpdate({ singletonKey: 'global' }, { ...input, singletonKey: 'global' }, { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true });
   },
 
   async tags(admin = false): Promise<unknown[]> {
@@ -626,13 +626,13 @@ export const MerchandisingService = {
   },
 
   async updateTag(id: string, input: MerchandisingInput): Promise<unknown> {
-    const tag = await TagModel.findByIdAndUpdate(id, input, { new: true, runValidators: true });
+    const tag = await TagModel.findByIdAndUpdate(id, input, { returnDocument: 'after', runValidators: true });
     if (!tag) throw new ApiError(404, 'Tag not found');
     return tag;
   },
 
   async removeTag(id: string): Promise<void> {
-    const tag = await TagModel.findByIdAndUpdate(id, { isVisible: false }, { new: true });
+    const tag = await TagModel.findByIdAndUpdate(id, { isVisible: false }, { returnDocument: 'after' });
     if (!tag) throw new ApiError(404, 'Tag not found');
   }
 };

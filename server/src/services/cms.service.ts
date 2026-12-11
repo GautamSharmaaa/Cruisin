@@ -165,7 +165,7 @@ export const CmsService = {
     return CMSPageModel.findOneAndUpdate(
       { slug: 'home' },
       { $setOnInsert: { slug: 'home', title: 'Homepage', status: 'draft', previewToken: randomUUID(), seoTitle: 'Cruisin', seoDescription: 'Luxury streetwear campaign homepage.' } },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     ).lean();
   },
 
@@ -203,7 +203,7 @@ export const CmsService = {
     const current=await CMSSectionModel.findById(id).lean();
     if(!current)throw new ApiError(404,'CMS section not found');
     if((input.type??current.type)==='orbit_cards'&&!readOrbitContent((input.content??current.content??{}) as Record<string,unknown>))throw new ApiError(400,'Invalid orbit card configuration');
-    const section = await CMSSectionModel.findByIdAndUpdate(id, input, { new: true, runValidators: true }).lean();
+    const section = await CMSSectionModel.findByIdAndUpdate(id, input, { returnDocument: 'after', runValidators: true }).lean();
     if (!section) throw new ApiError(404, 'CMS section not found');
     return section;
   },

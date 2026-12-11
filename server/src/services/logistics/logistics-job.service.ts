@@ -105,7 +105,7 @@ export const LogisticsJobService = {
           $set: { status: 'running', leaseId: claimId, leaseExpiresAt: new Date(Date.now() + 60_000) },
           $inc: { attempts: 1 }
         },
-        { sort: { runAt: 1, createdAt: 1 }, new: true }
+        { sort: { runAt: 1, createdAt: 1 }, returnDocument: 'after' }
       );
     } finally {
       await redis.del('logistics:worker:claim').catch(() => undefined);

@@ -62,7 +62,7 @@ describe('atomic coupon redemption', () => {
     expect(couponUsageCounterModel.findOneAndUpdate).toHaveBeenCalledWith(
       { customer: new Types.ObjectId(customerId), coupon: couponId, usedCount: { $lt: 1 } },
       { $inc: { usedCount: 1, nextSequence: 1 } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     expect(couponModel.updateOne).toHaveBeenCalledWith(
       expect.objectContaining({ _id: couponId, isActive: true, usedCount: { $lt: 500 } }),

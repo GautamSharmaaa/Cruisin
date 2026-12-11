@@ -67,7 +67,7 @@ describe('CartService authoritative mutations and version guards', () => {
         $unset: { couponCode: 1 },
         $inc: { version: 1 }
       }),
-      { new: true }
+      { returnDocument: 'after' }
     );
   });
 
@@ -93,7 +93,7 @@ describe('CartService authoritative mutations and version guards', () => {
       2,
       { _id: 'cart-1', $or: [{ version: 0 }, { version: { $exists: false } }] },
       expect.objectContaining({ $set: expect.objectContaining({ items: [expect.objectContaining({ quantity: 2, price: 125 })] }), $inc: { version: 1 } }),
-      { new: true }
+      { returnDocument: 'after' }
     );
   });
 
@@ -211,7 +211,7 @@ describe('CartService authoritative mutations and version guards', () => {
         $unset: { couponCode: 1 },
         $inc: { version: 1 }
       }),
-      { new: true }
+      { returnDocument: 'after' }
     );
   });
 

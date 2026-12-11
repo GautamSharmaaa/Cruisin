@@ -503,7 +503,7 @@ export const LogisticsService = {
         $set: { shipmentStatus: "pending_provider" },
         $unset: { lastProviderError: 1 },
       },
-      { new: true },
+      { returnDocument: "after" },
     );
     if (!claimed) {
       const current = await getShipment(shipmentId);
@@ -740,7 +740,7 @@ export const LogisticsService = {
           [`${kind}.lastError`]: 1,
         },
       },
-      { new: true },
+      { returnDocument: "after" },
     );
     if (!claimed) {
       const latest = await getShipment(shipmentId);
@@ -786,7 +786,7 @@ export const LogisticsService = {
           },
           $unset: { [`${kind}.operationId`]: 1, [`${kind}.lastError`]: 1 },
         },
-        { new: true },
+        { returnDocument: "after" },
       );
       if (!updated) throw new ApiError(409, `${kind} generation claim expired`);
       await audit({
@@ -1094,7 +1094,7 @@ export const LogisticsService = {
           "Record warehouse receipt before restoring RTO inventory",
         );
       await withMongoTransaction(async session=>{
-        const order=await OrderModel.findOneAndUpdate({_id:shipment.order,stockReserved:true},{$set:{stockReserved:false},$push:{timeline:{status:'rto_inventory_recovery',timestamp:new Date(),note:'Inspected RTO inventory restored atomically'}}},{new:false,session});
+        const order=await OrderModel.findOneAndUpdate({_id:shipment.order,stockReserved:true},{$set:{stockReserved:false},$push:{timeline:{status:'rto_inventory_recovery',timestamp:new Date(),note:'Inspected RTO inventory restored atomically'}}},{returnDocument: "before",session});
         if(!order)return false;
         const aggregateItems=[];for(const item of order.items){const tracked=await ProductModel.exists({_id:item.product,variants:{$elemMatch:{_id:item.variant,unitTracked:true}}}).session(session??null);if(tracked){const units=await PhysicalUnitModel.find({order:order._id,variant:item.variant,state:{$in:['SHIPPED','HANDED_OVER','READY_FOR_HANDOVER']}}).session(session??null);if(units.length!==item.quantity)throw new ApiError(409,'RTO units require reviewed reconciliation');for(const u of units){u.state='QC_PENDING';u.qc=undefined;u.packaging=undefined;u.version++;u.history.push({action:'unit.rto_received',from:'SHIPPED',to:'QC_PENDING',actor:adminId,order:order.id,shipment:shipment.id,at:new Date(),reason:'RTO requires QC and repackaging before sale'});u.order=undefined;u.shipment=undefined;u.awb=undefined;await u.save({session});}}else{const result=await ProductModel.updateOne({_id:item.product,'variants._id':item.variant},{$inc:{'variants.$.stock':item.quantity,'variants.$.stockRevision':1}},{session});if(result.modifiedCount!==1)throw new ApiError(409,'RTO variant missing; no inventory was restored');aggregateItems.push(item);}}
         await recordOrderStockMovement(aggregateItems,1,'rto_restock',String(shipment.order),session);return true;

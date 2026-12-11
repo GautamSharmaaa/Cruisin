@@ -44,7 +44,7 @@ describe('UserService admin updates', () => {
     userModel.findByIdAndUpdate.mockResolvedValue(updated);
 
     await expect(UserService.update('user-1', { role: 'admin', isActive: true })).resolves.toBe(updated);
-    expect(userModel.findByIdAndUpdate).toHaveBeenCalledWith('user-1', { role: 'admin', isActive: true }, { new: true, runValidators: true });
+    expect(userModel.findByIdAndUpdate).toHaveBeenCalledWith('user-1', { role: 'admin', isActive: true }, { returnDocument: 'after', runValidators: true });
   });
 
   it('uses a legitimate checkout name, hides synthetic email, and reports net collected spend only', async () => {

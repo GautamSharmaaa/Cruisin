@@ -180,7 +180,7 @@ export async function processMetaConversion(pixelId: string, send: MetaSender, n
   const record = await MetaConversionModel.findOneAndUpdate({
     pixelId, status: 'queued', nextAttemptAt: { $lte: now }
   }, { $set: { claimId, nextAttemptAt: new Date(+now + claimDuration) }, $inc: { attempts: 1 } },
-  { new: true, sort: { nextAttemptAt: 1 } }).lean();
+  { returnDocument: 'after', sort: { nextAttemptAt: 1 } }).lean();
   if (!record) return false;
 
   const filter = { _id: record._id, claimId };

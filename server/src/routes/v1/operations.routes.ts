@@ -290,7 +290,7 @@ for (const router of [operationsAdminRouter, employeeRouter]) {
             $set: { owner: req.body.owner, status: "ASSIGNED" },
             $inc: { version: 1 },
           },
-          { new: true, session },
+          { returnDocument: "after", session },
         );
         if (!e) throw new ApiError(409, "Exception changed");
         await audit(
@@ -404,7 +404,7 @@ for (const router of [operationsAdminRouter, employeeRouter]) {
       return UnitLabelConfigModel.findOneAndUpdate(
         { key: "default" },
         { $set: req.body },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: "after" },
       );
     }),
   );
@@ -636,7 +636,7 @@ for (const router of [operationsAdminRouter, employeeRouter]) {
           },
           $inc: { version: 1 },
         },
-        { new: true },
+        { returnDocument: "after" },
       );
       if (!result) throw new ApiError(409, "Exception changed");
       await audit(ctx, "exception.resolved", result.id, req.body.resolution);

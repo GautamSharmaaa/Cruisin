@@ -107,7 +107,7 @@ export const FulfillmentService = {
             ],
           },
         },
-        { upsert: true, new: true, session },
+        { upsert: true, returnDocument: "after", session },
       );
       await FulfillmentRecordModel.updateOne(
         { order: orderId },
@@ -216,7 +216,7 @@ export const FulfillmentService = {
     const p = await CourierMeasurementPolicyModel.findOneAndUpdate(
       { courier: input.courier },
       { $set: input },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: "after" },
     );
     await audit(
       ctx,
@@ -293,7 +293,7 @@ export const FulfillmentService = {
           },
           $inc: { version: 1 },
         },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!record) throw new ApiError(409, "Packing record changed");
       await transitionOrderUnits(
@@ -428,7 +428,7 @@ export const FulfillmentService = {
           },
           $inc: { version: 1 },
         },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!record) throw new ApiError(409, "Package state changed");
       await transitionOrderUnits(
@@ -461,7 +461,7 @@ export const FulfillmentService = {
           $set: { stage: "HANDED_OVER", handedOverAt: new Date() },
           $inc: { version: 1 },
         },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!record) throw new ApiError(409, "Ready package required");
       await transitionOrderUnits(

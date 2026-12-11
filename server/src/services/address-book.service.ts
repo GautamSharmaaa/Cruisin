@@ -84,7 +84,7 @@ export const AddressBookService = {
       return AddressModel.findOneAndUpdate(
         { _id: existing._id, user: userId },
         { $set: { ...value, fullName: value.fullName, isDefault, lastUsedAt: new Date() } },
-        { new: true, runValidators: true }
+        { returnDocument: 'after', runValidators: true }
       );
     }
     return AddressModel.create({ ...value, user: userId, isDefault, lastUsedAt: new Date() });

@@ -7,7 +7,7 @@ export const NotificationService = {
     return NotificationModel.find({ user: userId }).sort({ createdAt: -1 }).limit(100).lean();
   },
   async markRead(userId: string, notificationId: string): Promise<unknown> {
-    const notification = await NotificationModel.findOneAndUpdate({ _id: notificationId, user: userId }, { readAt: new Date() }, { new: true });
+    const notification = await NotificationModel.findOneAndUpdate({ _id: notificationId, user: userId }, { readAt: new Date() }, { returnDocument: 'after' });
     if (!notification) throw new ApiError(404, 'Notification not found');
     return notification;
   },

@@ -16,7 +16,7 @@ describe('WishlistService', () => {
     expect(wishlistModel.findOneAndUpdate).toHaveBeenCalledWith(
       { user: 'customer-id' },
       { $setOnInsert: { user: 'customer-id', products: [] } },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
   });
 
@@ -29,7 +29,7 @@ describe('WishlistService', () => {
     expect(wishlistModel.findOneAndUpdate).toHaveBeenCalledWith(
       { user: 'customer-id' },
       { $setOnInsert: { user: 'customer-id', products: [] } },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
     expect(wishlist.save).toHaveBeenCalledTimes(1);
   });

@@ -440,7 +440,7 @@ const nextSequence = async (financialYear: string): Promise<number> => {
       const counter = await InvoiceCounterModel.findByIdAndUpdate(
         financialYear,
         { $inc: { sequence: 1 } },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
       );
       if (counter) return counter.sequence;
     } catch (error) {
@@ -898,7 +898,7 @@ export const InvoiceService = {
     return InvoiceSettingsModel.findByIdAndUpdate(
       "global",
       { $set: { ...value, ...invoiceBusinessIdentity } },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     ).lean();
   },
 };

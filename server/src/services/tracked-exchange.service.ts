@@ -111,7 +111,7 @@ export const TrackedExchangeService = {
             },
           },
         },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!result) throw new ApiError(409, "Exchange changed");
       await audit(

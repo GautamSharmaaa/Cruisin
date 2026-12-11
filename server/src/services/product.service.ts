@@ -347,7 +347,7 @@ export const ProductService = {
         for(const old of current.variants)if(!variants.some(v=>String(v._id)===String(old._id))&&old.stock>0)throw new ApiError(409,'Clear stock through an approved inventory action before removing a variant');
         changes.variants=variants.map(v=>{const old=current.variants.find(x=>String(x._id)===String(v._id));if(old){if(Number(v.stock)!==old.stock)throw new ApiError(409,'Stock changes require the inventory approval workflow');return {...v,unitTracked:old.unitTracked??false,stockRevision:old.stockRevision??0,damagedStock:old.damagedStock??0};}if(Number(v.stock??0)!==0)throw new ApiError(409,'Receive new variant stock through physical QC and packaging');const variantId=new Types.ObjectId().toString();newVariantIds.push(variantId);return {...v,_id:variantId,stock:0,unitTracked:true,stockRevision:0,damagedStock:0};});
       }
-      const product=await ProductModel.findOneAndUpdate({_id:id,__v:current.__v},{$set:changes,$inc:{__v:1}},{new:true,runValidators:true,session});if(!product)throw new ApiError(409,'Product changed; reload');
+      const product=await ProductModel.findOneAndUpdate({_id:id,__v:current.__v},{$set:changes,$inc:{__v:1}},{returnDocument: 'after',runValidators:true,session});if(!product)throw new ApiError(409,'Product changed; reload');
       await recordOrderStockMovement(product.variants.filter(v=>newVariantIds.includes(String(v._id))).map(v=>({product:product._id,variant:v._id,quantity:v.stock})),1,'purchase_receipt',id,session);
       markCatalogueStale();return product;
     });

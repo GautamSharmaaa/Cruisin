@@ -265,7 +265,7 @@ const reserveStock = async (orderId: string): Promise<void> => {
   if (!order) throw new ApiError(404, 'Order not found');
   if (order.stockReserved) return;
   if(await ProductModel.exists({variants:{$elemMatch:{_id:{$in:order.items.map(i=>i.variant)},unitTracked:true}}})){
-    await withMongoTransaction(async session=>{const current=await OrderModel.findOneAndUpdate({_id:orderId,stockReserved:false},{$set:{stockReserved:true}},{new:true,session});if(!current)return true;await reserveInventory(current.items,session,orderId);return true;});return;
+    await withMongoTransaction(async session=>{const current=await OrderModel.findOneAndUpdate({_id:orderId,stockReserved:false},{$set:{stockReserved:true}},{returnDocument: 'after',session});if(!current)return true;await reserveInventory(current.items,session,orderId);return true;});return;
   }
   const reserved: Array<{ product: Types.ObjectId; variant: Types.ObjectId; quantity: number }> = [];
   try {
@@ -634,7 +634,7 @@ const releaseActiveReservation = async (orderId: string, outcome: 'failed' | 'ca
       $unset: { stockReservationExpiresAt: 1 },
       $push: { timeline: { status: outcome === 'cancelled' ? 'payment_cancelled' : 'failed', timestamp: new Date(), note } }
     },
-    { new: true, ...(providerOrderId ? { arrayFilters: [{ 'attempt.providerOrderId': providerOrderId, 'attempt.status': 'created' }] } : {}), ...sessionOptions(session) }
+    { returnDocument: 'after', ...(providerOrderId ? { arrayFilters: [{ 'attempt.providerOrderId': providerOrderId, 'attempt.status': 'created' }] } : {}), ...sessionOptions(session) }
   );
 });
 
@@ -659,7 +659,7 @@ const cancelOrderWithCompensation = async (input: {
       $unset: { stockReservationExpiresAt: 1 },
       $push: { timeline: { status: 'cancelled', timestamp: new Date(), note: input.timelineNote } }
     },
-    { new: false, ...sessionOptions(session) }
+    { returnDocument: 'before', ...sessionOptions(session) }
   );
   if (!previous) return null;
   await restoreStock(previous as never, session);
@@ -691,7 +691,7 @@ const completeOnlinePayment = async (orderId: string, paymentId: string, note: s
       $or: [{ paymentSettlementStartedAt: { $exists: false } }, { paymentSettlementStartedAt: { $lt: staleSettlement } }]
     },
     { $set: { paymentSettlementStartedAt: settlementStartedAt } },
-    { new: true, ...(env.META_PIXEL_ID ? { projection: '+metaAttribution' } : {}) }
+    { returnDocument: 'after', ...(env.META_PIXEL_ID ? { projection: '+metaAttribution' } : {}) }
   );
   if (!order) {
     const current = await OrderModel.findById(orderId);
@@ -923,7 +923,7 @@ export const OrderService = {
     const order = await OrderModel.findOneAndUpdate(
       { paymentProvider: 'fastrr', fastrrReview: { $ne: true }, fastrrNextSyncAt: { $lte: now } },
       { $set: { fastrrNextSyncAt: new Date(now.getTime() + 60_000) } },
-      { sort: { fastrrNextSyncAt: 1 }, new: true }
+      { sort: { fastrrNextSyncAt: 1 }, returnDocument: 'after' }
     ).select(fastrrPrivateFields);
     if (!order) return false;
     const id = String(order._id);
@@ -958,7 +958,7 @@ export const OrderService = {
       $unset: { fastrrReview: 1 },
       $set: { fastrrNextSyncAt: new Date(), fulfillmentStatus: 'unfulfilled' },
       $push: { timeline: { status: 'fastrr_recheck', timestamp: new Date(), note: 'Re-checking with Fastrr after admin review' } }
-    }, { new: true });
+    }, { returnDocument: 'after' });
     if (!order) throw new ApiError(409, 'Only a pending Fastrr order in review can be re-checked');
     logger.info('Fastrr order re-check requested', { orderId, adminId });
     return normalizeOrderRead(order.toObject());
@@ -1248,7 +1248,7 @@ export const OrderService = {
     const cancelled = await OrderModel.findOneAndUpdate(
       { _id: orderId, user: userId, razorpayOrderId: providerOrderId, paymentStatus: 'pending', orderStatus: 'pending', amountPaid: 0, stockReserved: { $ne: true }, paymentSettlementStartedAt: { $exists: false } },
       { $set: { paymentStatus: 'cancelled', orderStatus: 'cancelled', fulfillmentStatus: 'cancelled', amountDue: 0, stockReserved: false, cancellation, 'paymentAttempts.$[attempt].status': 'cancelled' }, $push: { timeline: { status: 'payment_cancelled', timestamp: cancelledAt, note: 'Customer closed the Razorpay payment window; no payment was collected' } } },
-      { new: true, arrayFilters: [{ 'attempt.providerOrderId': providerOrderId, 'attempt.status': 'created' }] }
+      { returnDocument: 'after', arrayFilters: [{ 'attempt.providerOrderId': providerOrderId, 'attempt.status': 'created' }] }
     );
     if (cancelled) return cancelled;
     const current = await OrderModel.findById(orderId);
@@ -1441,7 +1441,7 @@ export const OrderService = {
     const updated = await OrderModel.findOneAndUpdate(
       { _id: id, orderStatus: order.orderStatus },
       { orderStatus: input.status, trackingNumber: input.trackingNumber, $push: { timeline: { status: input.status, timestamp: new Date(), note: input.note } } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) throw new ApiError(409, 'Order status changed; refresh and try again');
     return updated;
@@ -1461,7 +1461,7 @@ export const OrderService = {
         $set: { shippingAddress },
         $push: { timeline: { status: order.orderStatus, timestamp: new Date(), note: `Shipping address updated by admin ${adminId}` } }
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updated) throw new ApiError(409, 'Order changed; refresh and try again');
     return updated;

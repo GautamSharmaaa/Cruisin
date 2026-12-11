@@ -176,7 +176,7 @@ export const ApprovalService = {
             },
             $inc: { version: 1 },
           },
-          { new: true, session },
+          { returnDocument: "after", session },
         );
         if (!sop) throw new ApiError(409, "SOP review version changed");
         if (publication) {
@@ -233,7 +233,7 @@ export const ApprovalService = {
               },
             },
           },
-          { new: true, session },
+          { returnDocument: "after", session },
         );
         if (!u) throw new ApiError(409, "QC state changed");
         await audit(
@@ -269,7 +269,7 @@ export const ApprovalService = {
               },
             },
           },
-          { new: true, session },
+          { returnDocument: "after", session },
         );
         if (!task)
           throw new ApiError(
@@ -348,7 +348,7 @@ export const ApprovalService = {
           },
           $inc: { version: 1 },
         },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!reviewed) throw new ApiError(409, "Approval changed");
       await audit(

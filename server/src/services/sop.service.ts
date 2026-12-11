@@ -129,7 +129,7 @@ export const SopService = {
       const sop = await SopDocumentModel.findOneAndUpdate(
         { _id: id, version },
         { $set: { ...changes, status: "DRAFT" }, $inc: { version: 1 } },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!sop) throw new ApiError(409, "SOP changed; reload");
       await audit(
@@ -161,7 +161,7 @@ export const SopService = {
           $set: { status: "PUBLISHED", publishedVersion: version + 1 },
           $inc: { version: 1 },
         },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!sop) throw new ApiError(409, "SOP changed or is not a draft");
       await SopVersionModel.create(
@@ -195,7 +195,7 @@ export const SopService = {
       const sop = await SopDocumentModel.findOneAndUpdate(
         { _id: id, version, status: "DRAFT" },
         { $set: { status: "REVIEW" }, $inc: { version: 1 } },
-        { new: true, session },
+        { returnDocument: "after", session },
       );
       if (!sop) throw new ApiError(409, "Current draft required");
       const [request] = await ApprovalRequestModel.create(

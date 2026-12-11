@@ -103,7 +103,7 @@ export const UserService = {
         throw new ApiError(400, 'At least one active superadmin is required');
       }
     }
-    const user = await UserModel.findByIdAndUpdate(id, input, { new: true, runValidators: true });
+    const user = await UserModel.findByIdAndUpdate(id, input, { returnDocument: 'after', runValidators: true });
     if (!user) {
       throw new ApiError(404, 'User not found');
     }

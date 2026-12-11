@@ -127,7 +127,7 @@ const movement = async (
       },
     },
     { $inc: { "variants.$.stock": delta, "variants.$.stockRevision": 1 } },
-    { new: true, session },
+    { returnDocument: "after", session },
   );
   const variant = p?.variants.id(u.variant);
   if (!variant) throw new ApiError(409, "Tracked stock changed");
@@ -328,7 +328,7 @@ export const reservePhysicalUnits = async (
             },
           },
         },
-        { new: true, session, sort: { createdAt: 1 } },
+        { returnDocument: "after", session, sort: { createdAt: 1 } },
       );
       if (!unit)
         throw new ApiError(409, "Packed physical inventory unavailable");
