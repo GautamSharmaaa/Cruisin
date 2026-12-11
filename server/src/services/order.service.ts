@@ -490,7 +490,9 @@ const rememberCheckoutCustomer = async (userId: string, address: AddressInput): 
   await Promise.all([rememberCheckoutAddress(userId, address), synchronizeCheckoutCustomer(userId, address)]);
 };
 
-const prepareCheckout = async (userId: string, input: CheckoutInput, deliveryPaymentMode: 'prepaid' | 'cod') => {
+type HostedFastrrInput = Pick<CheckoutInput, 'expectedCartVersion' | 'couponCode' | 'idempotencyKey' | 'metaEventId' | 'metaAttribution'>;
+
+const prepareCheckoutBag = async (userId: string, input: HostedFastrrInput) => {
   const cart = await recordPerformanceStage('cart.load', () => CartModel.findOne({ user: userId }).lean());
   if (!cart?.items.length) throw new ApiError(400, 'Cart is empty');
   enforceCartVersion(cart, input.expectedCartVersion);
@@ -514,6 +516,12 @@ const prepareCheckout = async (userId: string, input: CheckoutInput, deliveryPay
   ));
   const bundleDiscount = money(bundleSaving.amount);
   const discount = money(Math.min(subtotal, couponDiscount + bundleDiscount));
+  return { cart, pricedCart, items, coupon, couponResult, settings, subtotal, couponDiscount, bundleSaving, bundleDiscount, discount };
+};
+
+const prepareCheckout = async (userId: string, input: CheckoutInput, deliveryPaymentMode: 'prepaid' | 'cod') => {
+  const bag = await prepareCheckoutBag(userId, input);
+  const { cart, pricedCart, couponResult, subtotal, discount, settings } = bag;
   const requestedShippingMethod = input.shippingMethod ?? 'standard';
   const logisticsQuote = logisticsConfig.enabled ? await recordPerformanceStage('delivery.validate', () => LogisticsQuoteService.validate(userId, {
     quoteId: input.logisticsQuoteId,
@@ -527,22 +535,7 @@ const prepareCheckout = async (userId: string, input: CheckoutInput, deliveryPay
   const shipping = logisticsQuote?.shippingCharge ?? (logisticsConfig.customerFreeShipping
     ? 0
     : calculateShippingRate(subtotal - discount, Boolean(couponResult?.freeShipping), shippingMethod, settings));
-  return {
-    cart,
-    pricedCart,
-    items,
-    coupon,
-    couponResult,
-    settings,
-    subtotal,
-    couponDiscount,
-    bundleSaving,
-    bundleDiscount,
-    discount,
-    logisticsQuote,
-    shippingMethod,
-    shipping
-  };
+  return { ...bag, logisticsQuote, shippingMethod, shipping };
 };
 
 const cartVersionFilter = (version: number): Record<string, unknown> => version === 0
@@ -750,19 +743,31 @@ const completeOnlinePayment = async (orderId: string, paymentId: string, note: s
 };
 
 export const OrderService = {
-  async startFastrr(userId: string, input: CheckoutInput) {
+  async startFastrr(userId: string, input: CheckoutInput | HostedFastrrInput) {
+    const quoted = 'shippingAddress' in input ? input : undefined;
+    const hosted = !quoted;
+    const hostedHash = crypto.createHash('sha256').update(JSON.stringify({
+      source: 'fastrr', coupon: input.couponCode?.toUpperCase(), cart: input.expectedCartVersion
+    })).digest('hex');
+    const assertHostedAttempt = (storedHash?: string | null): void => {
+      if (storedHash !== hostedHash) throw new ApiError(409, 'Your bag changed. Check the previous checkout before starting another.');
+    };
     if (!canStartFastrrCheckout(userId)) throw new ApiError(404, 'Fastrr checkout is unavailable');
-    if (input.paymentMode === 'partial') throw new ApiError(400, 'Use regular checkout for an advance payment');
+    if (quoted?.paymentMode === 'partial') throw new ApiError(400, 'Use regular checkout for an advance payment');
     const existing = await OrderModel.findOne({ user: userId, checkoutIdempotencyKey: input.idempotencyKey }).select(fastrrPrivateFields);
     if (existing) {
       if (existing.paymentProvider !== 'fastrr') throw new ApiError(409, 'This attempt belongs to regular checkout');
-      return resumeFastrrAttempt(existing, input);
+      if (quoted) return resumeFastrrAttempt(existing, quoted);
+      assertHostedAttempt(existing.checkoutRequestHash);
+      return fastrrSessionResponse(existing);
     }
 
     const client = fastrrClient();
-    const cod = input.paymentMode === 'cod';
-    const { cart, items, coupon, settings, subtotal, couponDiscount, bundleDiscount, bundleSaving, discount, logisticsQuote, shippingMethod, shipping } =
-      await prepareCheckout(userId, input, cod ? 'cod' : 'prepaid');
+    const cod = quoted?.paymentMode === 'cod';
+    if (hosted && env.FASTRR_SHIPMENT_OWNER !== 'fastrr') throw new ApiError(404, 'Hosted Fastrr delivery is unavailable');
+    const bag = quoted ? await prepareCheckout(userId, quoted, cod ? 'cod' : 'prepaid')
+      : { ...await prepareCheckoutBag(userId, input), logisticsQuote: null, shippingMethod: 'standard' as const, shipping: 0 };
+    const { cart, items, coupon, settings, subtotal, couponDiscount, bundleDiscount, bundleSaving, discount, logisticsQuote, shippingMethod, shipping } = bag;
     const testDiscount = fastrrTestDiscount(userId);
     if (testDiscount && (coupon || cod)) throw new ApiError(400, 'Remove the cart coupon and select online payment for the Fastrr test order');
     const appliedDiscount = testDiscount ? Math.round(Math.round(subtotal * 100) * 99 / 100) / 100 : discount;
@@ -783,10 +788,11 @@ export const OrderService = {
         if (coupon) await reserveCouponRedemption({ customerId: userId, coupon, orderId, status: 'reserved', session });
         await createOrderRecord({
           _id: orderId, orderNumber: orderNumber(), user: userId, items,
-          checkoutIdempotencyKey: input.idempotencyKey, checkoutRequestHash: checkoutRequestHash(input),
+          checkoutIdempotencyKey: input.idempotencyKey, checkoutRequestHash: quoted ? checkoutRequestHash(quoted) : hostedHash,
+          fastrrHostedDelivery: hosted || undefined,
           checkoutCartVersion: cart.version ?? 0, fastrrCartId: cart._id, fastrrVariantIds: variantIds, fastrrNextSyncAt: firstCheck,
           metaCheckoutEventId: input.metaEventId, metaAttribution: input.metaAttribution,
-          shippingAddress: input.shippingAddress, billingAddress: input.billingAddress, shippingMethod,
+          shippingAddress: quoted?.shippingAddress, billingAddress: quoted?.billingAddress, shippingMethod,
           logisticsQuoteId: logisticsQuote?.quoteId, stockReserved: true, paymentProvider: 'fastrr',
           paymentMethod: cod ? 'cod' : 'fastrr', paymentMode: cod ? 'cod' : 'online',
           subtotal, discount: appliedDiscount, couponDiscount: testDiscount ? appliedDiscount : couponDiscount,
@@ -800,7 +806,14 @@ export const OrderService = {
       });
     } catch (error) {
       const duplicate = await OrderModel.exists({ user: userId, checkoutIdempotencyKey: input.idempotencyKey, paymentProvider: 'fastrr' });
-      if (duplicate) return await this.existingFastrrAttempt(userId, input);
+      if (duplicate && quoted) return await this.existingFastrrAttempt(userId, quoted);
+      if (duplicate) {
+        const existing = await OrderModel.findById(duplicate._id).select(fastrrPrivateFields);
+        if (existing) {
+          assertHostedAttempt(existing.checkoutRequestHash);
+          return fastrrSessionResponse(existing);
+        }
+      }
       throw error;
     }
     const redirect = new URL('/checkout/fastrr', env.CLIENT_URL);
@@ -907,6 +920,15 @@ export const OrderService = {
       if (verified.state === 'review' || verified.state === 'pending') return verified;
 
       const cod = verified.state === 'cod';
+      if (order.fastrrHostedDelivery) {
+        const delivery = verified.delivery;
+        order.shippingMethod = delivery.method;
+        order.shipping = delivery.shipping;
+        order.codFee = delivery.codFee;
+        order.total = delivery.total;
+        order.paymentMode = cod ? 'cod' : 'online';
+        order.paymentMethod = cod ? 'cod' : 'fastrr';
+      }
       order.paymentStatus = cod ? 'cod_pending' : 'paid';
       order.orderStatus = cod ? 'placed' : 'confirmed';
       order.amountPaid = cod ? 0 : order.total;

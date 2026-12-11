@@ -37,6 +37,7 @@ export const ReplacementInvoiceService = {
       .filter((request) => request.handlingFeePaymentStatus === 'paid')
       .map((request) => request.handlingFee ?? 0));
     const address = order.shippingAddress;
+    if (!address) throw new ApiError(409, "Delivery address is unavailable");
     const doc = new PDFDocument({ size: 'A4', margin: 48, info: { Title: `No-charge replacement ${order.orderNumber}` } });
     const chunks: Buffer[] = [];
     doc.on('data', (chunk: Buffer) => chunks.push(chunk));

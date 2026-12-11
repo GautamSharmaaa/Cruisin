@@ -177,7 +177,7 @@ const loadPackageLines = async (
 
 const addressForProvider = async (order: {
   user?: unknown;
-  shippingAddress: {
+  shippingAddress?: {
     fullName: string;
     phone: string;
     line1: string;
@@ -186,8 +186,9 @@ const addressForProvider = async (order: {
     state: string;
     country: string;
     postalCode: string;
-  };
+  } | null;
 }): Promise<LogisticsAddress> => {
+  if (!order.shippingAddress) throw new ApiError(409, "Delivery address is unavailable");
   if (!isIndiaCountry(order.shippingAddress.country))
     throw new ApiError(409, "Shipping country must be India before creating a Shiprocket order");
   const user = order.user
@@ -465,6 +466,7 @@ export const LogisticsService = {
     const shipment = await getShipment(shipmentId);
     const order = await OrderModel.findById(shipment.order);
     if (!order) throw new ApiError(404, "Order not found");
+    if (!order.shippingAddress) throw new ApiError(409, "Delivery address is unavailable");
     if (!shipment.package)
       throw new ApiError(409, "Shipment package measurements are missing");
     return getLogisticsProvider().getRates({

@@ -66,11 +66,13 @@ export interface FastrrCheckoutResult {
 }
 
 export const useFastrrCheckout = () => useMutation({
-  mutationFn: async (input: CheckoutInput): Promise<FastrrCheckoutResult> => {
+  mutationFn: async (input: CheckoutInput | { metaEventId?: string }): Promise<FastrrCheckoutResult> => {
     await flushCartMutations();
     const cart = useCartStore.getState();
-    const fingerprint = 'fastrr:' + checkoutFingerprint(input, cart.items, cart.coupon);
-    const { data } = await api.post<ApiEnvelope<FastrrCheckoutResult>>('/fastrr/checkout/session', {
+    const quoted = 'shippingAddress' in input ? input : undefined;
+    const fingerprint = quoted ? 'fastrr:' + checkoutFingerprint(quoted, cart.items, cart.coupon)
+      : JSON.stringify(['fastrr-hosted', cart.version, cart.coupon ?? '', cart.items.map(item => [item.variantId, item.quantity]).sort()]);
+    const { data } = await api.post<ApiEnvelope<FastrrCheckoutResult>>(quoted ? '/fastrr/checkout/session' : '/fastrr/checkout/hosted-session', {
       ...input, idempotencyKey: checkoutAttemptKey(fingerprint), expectedCartVersion: cart.version,
       couponCode: cart.coupon, meta: getMetaAttribution()
     });

@@ -127,7 +127,7 @@ export const LogisticsNotificationService = {
         input.entityReference ?? ''
       ].join(':');
       const production = process.env.NODE_ENV === 'production';
-      const recipientPhone = user.phone ?? order.shippingAddress.phone;
+      const recipientPhone = user.phone ?? order.shippingAddress?.phone;
       const recipientWhatsapp = user.whatsappNumber ?? recipientPhone;
       const deliveries: DeliveryState[] = [
         {

@@ -54,7 +54,7 @@ const returnWithoutEncryptedDestination = (request: HydratedDocument<ReturnReque
 };
 interface AddressOrder {
   user?: unknown;
-  shippingAddress: {
+  shippingAddress?: {
     fullName: string;
     phone: string;
     line1: string;
@@ -63,10 +63,11 @@ interface AddressOrder {
     state: string;
     country: string;
     postalCode: string;
-  };
+  } | null;
 }
 
 const address = async (order: AddressOrder) => {
+  if (!order.shippingAddress) throw new ApiError(409, "Delivery address is unavailable");
   const user = order.user ? await UserModel.findById(order.user).select('email').lean() : null;
   return {
     name: order.shippingAddress.fullName,

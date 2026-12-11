@@ -145,6 +145,24 @@ describe('Fastrr order webhooks and settlement', () => {
       settings.FASTRR_CHECKOUT_ONLY = false;
       expect((await ProductModel.findById(product._id).lean())?.variants[0]?.stock).toBe(3);
       await expect(OrderService.startFastrr(String(user), { ...input, idempotencyKey: 'another-attempt' })).rejects.toMatchObject({ statusCode: 409 });
+      await OrderService.finalizeFastrr(first.orderId, {
+        order_id: id, status: 'SUCCESS', payment_type: 'PREPAID', payment_status: 'Success',
+        shipping_plan: 'Standard', shipping_charges: 0, subtotal_price: 1798, total_discount: 1780.02,
+        total_amount_payable: 17.98, cart_data: { items: provider.createSession.mock.calls[0]![0].items.map(
+          (item: { variantId: number; quantity: number }) => ({ variant_id: String(item.variantId), quantity: item.quantity })
+        ) }, shipping_address: providerAddress,
+        payments: [{ txn_id: 'test-quoted-payment', amount_received: 17.98, payment_status: 'Success' }]
+      });
+      await CartModel.create({ user, version: 5, expiresAt: new Date(Date.now() + 60_000), items: [{ product: product._id, variant, price: 1, quantity: 1 }] });
+      const hostedId = new Types.ObjectId().toString();
+      provider.createSession.mockResolvedValue({ token: 'hosted-token', expires_at: new Date(Date.now() + 60_000).toISOString(), data: { order_id: hostedId } });
+      const hosted = { idempotencyKey: 'fastrr-hosted-attempt', expectedCartVersion: 5 };
+      const direct = await OrderService.startFastrr(String(user), hosted);
+      await expect(OrderService.startFastrr(String(user), hosted)).resolves.toEqual(direct);
+      expect(await OrderModel.findById(direct.orderId).lean()).toMatchObject({
+        fastrrHostedDelivery: true, orderStatus: 'pending', total: 8.99
+      });
+      expect((await OrderModel.findById(direct.orderId).lean())?.shippingAddress).toBeUndefined();
     } finally {
       Object.assign(settings, original);
       shippingSettings.mockRestore();
@@ -178,6 +196,31 @@ describe('Fastrr order webhooks and settlement', () => {
     await OrderService.finalizeFastrr(order.id, details);
     expect(await OrderModel.findById(order.id).lean()).toMatchObject({ orderStatus: 'placed', paymentStatus: 'cod_pending', amountPaid: 0, amountDue: 948 });
     expect(await CartModel.exists({ _id: cart._id })).not.toBeNull();
+  });
+
+  it('takes delivery and the exact paid amount from Fastrr for a hosted checkout', async () => {
+    const { order, details } = await fixture();
+    await OrderModel.updateOne({ _id: order._id }, {
+      $set: { fastrrHostedDelivery: true },
+      $unset: { shippingAddress: 1, billingAddress: 1 }
+    });
+    await OrderService.finalizeFastrr(order.id, {
+      ...details, shipping_plan: 'Express', shipping_charges: 80, total_amount_payable: 979,
+      payments: [{ txn_id: 'test-hosted-payment', amount_received: 979, payment_status: 'Success' }]
+    });
+    expect(await OrderModel.findById(order.id).lean()).toMatchObject({
+      orderStatus: 'confirmed', paymentStatus: 'paid', shipping: 80, amountPaid: 979, amountDue: 0,
+      shippingMethod: 'express', shippingAddress: { postalCode: '110001' }
+    });
+  });
+
+  it('holds a hosted checkout for review if the provider total does not include its quoted delivery fee', async () => {
+    const { order, details } = await fixture();
+    await OrderModel.updateOne({ _id: order._id }, { $set: { fastrrHostedDelivery: true } });
+    await OrderService.finalizeFastrr(order.id, { ...details, shipping_charges: 80 });
+    expect(await OrderModel.findById(order.id).lean()).toMatchObject({
+      fastrrReview: true, paymentStatus: 'pending', amountPaid: 0
+    });
   });
 
   it('prepares local tracking without booking a duplicate Fastrr-owned shipment', async () => {

@@ -98,7 +98,7 @@ export const AddressBookService = {
       .sort({ createdAt: -1 })
       .limit(100)
       .lean();
-    for (const order of orders) await this.saveCheckoutAddress(userId, order.shippingAddress);
+    for (const order of orders) if (order.shippingAddress) await this.saveCheckoutAddress(userId, order.shippingAddress);
     await UserModel.updateOne(
       { _id: userId, addressBookMigratedAt: { $exists: false } },
       { $set: { addressBookMigratedAt: new Date() } }

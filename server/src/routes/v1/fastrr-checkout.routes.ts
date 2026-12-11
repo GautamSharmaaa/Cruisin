@@ -14,6 +14,9 @@ import { idParamSchema } from '../../validators/common.validator.js';
 import { checkoutSchema } from '../../validators/order.validator.js';
 
 export const fastrrCheckoutRouter = Router();
+const hostedCheckoutSchema = checkoutSchema.pick({
+  expectedCartVersion: true, couponCode: true, idempotencyKey: true, meta: true, metaEventId: true
+}).strict();
 fastrrCheckoutRouter.get('/config', optionalSession, (req, res) => {
   const userId = req.user?.userId ?? '';
   const enabled = !req.user?.assisted && canStartFastrrCheckout(userId);
@@ -25,6 +28,16 @@ fastrrCheckoutRouter.get('/config', optionalSession, (req, res) => {
 });
 fastrrCheckoutRouter.post('/session', requireAuth, validate({ body: checkoutSchema }), asyncHandler(async (
   req: Request<Record<string, string>, unknown, z.infer<typeof checkoutSchema>>, res
+) => {
+  if (req.user?.assisted) throw new ApiError(403, 'Fastrr checkout is unavailable in assisted access');
+  const { meta, ...input } = req.body;
+  const result = await OrderService.startFastrr(req.user?.userId ?? '', {
+    ...input, metaAttribution: await captureMetaCheckout(req, meta)
+  });
+  res.set('Cache-Control', 'private, no-store').json(new ApiResponse(result, 'Checkout status loaded'));
+}));
+fastrrCheckoutRouter.post('/hosted-session', requireAuth, validate({ body: hostedCheckoutSchema }), asyncHandler(async (
+  req: Request<Record<string, string>, unknown, z.infer<typeof hostedCheckoutSchema>>, res
 ) => {
   if (req.user?.assisted) throw new ApiError(403, 'Fastrr checkout is unavailable in assisted access');
   const { meta, ...input } = req.body;

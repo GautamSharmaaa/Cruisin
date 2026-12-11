@@ -155,17 +155,12 @@ for (const width of [1280, 390]) {
       const path = new URL(route.request().url()).pathname;
       const reply = (data: unknown) => route.fulfill({ status: 200, json: envelope(data) });
       if (path.endsWith('/fastrr/checkout/config')) return reply({ enabled: true, only: false, testDiscount: true });
-      if (path.endsWith('/auth/addresses')) return reply([{
-        _id: 'delivery-address', fullName: 'QA Customer', phone: '+919876543210', street: 'QA Street',
-        city: 'New Delhi', state: 'Delhi', country: 'India', pincode: '110001', isDefault: true
-      }]);
-      if (path.endsWith('/logistics/quotes')) return reply({
-        quoteId: 'qa-delivery-quote', cartVersion: 0, options: [{ code: 'standard', shippingCharge: 0 }]
-      });
+      if (path.endsWith('/auth/addresses')) return reply([]);
+      if (path.endsWith('/logistics/quotes')) throw new Error('Fastrr owns the delivery quote');
       if (path.endsWith('/cart/merge')) return reply({
         items: [{ product: product.id, variant: product.variants[0].id, quantity: 1, price: 1000 }]
       });
-      if (path.endsWith('/fastrr/checkout/session')) {
+      if (path.endsWith('/fastrr/checkout/hosted-session')) {
         sessions.push(route.request().postDataJSON());
         return reply({ orderId: 'test-order', state: 'pending', token: 'test-session' });
       }
@@ -176,7 +171,9 @@ for (const width of [1280, 390]) {
     await expect(page.getByText('Fastrr checkout opened')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Checkout', exact: true })).toHaveCount(0);
     expect(sessions).toEqual([expect.objectContaining({
-      logisticsQuoteId: 'qa-delivery-quote', expectedCartVersion: 0, paymentMode: 'online'
+      expectedCartVersion: 0, idempotencyKey: expect.any(String)
     })]);
+    expect(sessions[0]).not.toHaveProperty('shippingAddress');
+    expect(sessions[0]).not.toHaveProperty('logisticsQuoteId');
   });
 }

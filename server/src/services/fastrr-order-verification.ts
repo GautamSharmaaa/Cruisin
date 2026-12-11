@@ -39,12 +39,15 @@ interface CheckoutSnapshot {
   codFee: number;
   total: number;
   shippingMethod?: string | null;
-  shippingAddress: { postalCode: string };
+  shippingAddress?: { postalCode: string } | null;
+  fastrrHostedDelivery?: boolean | null;
+  couponCode?: string | null;
 }
 
 export function verifyFastrrOrder(order: CheckoutSnapshot, details: FastrrOrderDetails) {
   if (details.status !== 'SUCCESS') return { state: 'pending' as const };
-  const cod = order.paymentMode === 'cod';
+  const hosted = Boolean(order.fastrrHostedDelivery);
+  const cod = hosted ? details.payment_type === 'CASH_ON_DELIVERY' : order.paymentMode === 'cod';
   const shipping = address(details.shipping_address);
   const billing = details.billing_address ? address(details.billing_address) : shipping;
   const variants = order.fastrrVariantIds ?? [];
@@ -53,30 +56,36 @@ export function verifyFastrrOrder(order: CheckoutSnapshot, details: FastrrOrderD
       cartKey(details.cart_data.items) !== cartKey(expectedCart)) {
     return { state: 'review' as const, reason: 'Fastrr items do not match the reserved bag' };
   }
-  if (!shipping?.success || !billing?.success || shipping.data.postalCode !== order.shippingAddress.postalCode) {
-    return { state: 'review' as const, reason: 'Fastrr address does not match the quoted delivery area' };
+  if (!shipping?.success || !billing?.success || (!hosted && shipping.data.postalCode !== order.shippingAddress?.postalCode)) {
+    return { state: 'review' as const, reason: 'Fastrr did not confirm a valid delivery address for this order' };
   }
-  if (details.shipping_plan?.trim().toLowerCase() !== order.shippingMethod ||
-      paise(details.shipping_charges) !== paise(order.shipping) ||
-      paise(details.cod_charges ?? 0) !== paise(order.codFee) ||
+  const plan = details.shipping_plan?.trim().toLowerCase();
+  const method: 'standard' | 'express' | undefined = plan === 'standard' || plan === 'express' ? plan : undefined;
+  const shippingCharge = paise(details.shipping_charges);
+  const codCharge = paise(details.cod_charges ?? 0)!;
+  const total = paise(details.total_amount_payable);
+  if (!method || shippingCharge === undefined || total === undefined ||
+      (!hosted && (method !== order.shippingMethod || shippingCharge !== paise(order.shipping) || codCharge !== paise(order.codFee))) ||
+      (hosted && ((!cod && codCharge > 0) || (cod && order.couponCode === 'TESTSRC'))) ||
       paise(details.subtotal_price) !== paise(order.subtotal) ||
       paise(details.total_discount ?? 0) !== paise(order.discount) ||
-      paise(details.total_amount_payable) !== paise(order.total)) {
+      total !== (hosted ? paise(order.subtotal)! - paise(order.discount)! + shippingCharge + codCharge : paise(order.total))) {
     return { state: 'review' as const, reason: 'Fastrr delivery or totals differ from the reserved order' };
   }
+  const delivery = { method, shipping: shippingCharge / 100, codFee: codCharge / 100, total: total / 100 };
   const captured = (details.payments ?? []).filter(payment => payment.payment_status === 'Success' && (payment.amount_received ?? 0) > 0);
   if (cod) {
     if (details.payment_type !== 'CASH_ON_DELIVERY' || captured.length || details.payment_status === 'Failed') {
       return { state: 'review' as const, reason: 'Fastrr did not confirm a full COD order' };
     }
-    return { state: 'cod' as const, shipping: shipping.data, billing: billing.data };
+    return { state: 'cod' as const, shipping: shipping.data, billing: billing.data, delivery };
   }
   if (details.payment_type !== 'PREPAID') return { state: 'review' as const, reason: 'Fastrr payment mode changed' };
   if (details.payment_status === 'Pending') return { state: 'pending' as const };
   const payment = captured[0];
   if (details.payment_status !== 'Success' || captured.length !== 1 || !payment?.txn_id ||
-      paise(payment.amount_received) !== paise(order.total)) {
+      paise(payment.amount_received) !== total) {
     return { state: 'review' as const, reason: 'Fastrr payment does not match the order total' };
   }
-  return { state: 'paid' as const, shipping: shipping.data, billing: billing.data, transactionId: payment.txn_id, method: payment.payment_method };
+  return { state: 'paid' as const, shipping: shipping.data, billing: billing.data, transactionId: payment.txn_id, method: payment.payment_method, delivery };
 }

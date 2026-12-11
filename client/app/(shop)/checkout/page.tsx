@@ -49,6 +49,8 @@ import type { Order } from '@/types/order.types';
 import type { AddressBookEntry } from '@/types/user.types';
 
 type CheckoutForm = z.infer<typeof checkoutPageSchema>;
+const checkoutAddress = ({ fullName, phone, line1, line2, city, state, postalCode, country }: CheckoutForm) =>
+  ({ fullName, phone, line1, line2, city, state, postalCode, country });
 const getOrderId = (order: { _id?: string; id?: string }): string => order.id ?? order._id ?? '';
 
 export default function CheckoutPage(): ReactNode {
@@ -113,6 +115,7 @@ export default function CheckoutPage(): ReactNode {
   const [openingFastrr, setOpeningFastrr] = useState(false);
   const fastrrOpening = useRef(false);
   const useFastrrPayment = fastrrEnabled || fastrrOnly;
+  const directFastrr = entry === 'bag' && useFastrrPayment;
   const applyAddress = (address: AddressBookEntry, confirm = false): void => {
     setSelectedAddressId(address._id);
     setValue('fullName', address.fullName);
@@ -133,7 +136,7 @@ export default function CheckoutPage(): ReactNode {
     if (address) applyAddress(address);
   };
   useEffect(() => {
-    if (!user || addressPrefilled.current || !addressBook.isSuccess || formState.isDirty) return;
+    if (directFastrr || !user || addressPrefilled.current || !addressBook.isSuccess || formState.isDirty) return;
     const saved = addresses.find((address) => address.isDefault) ?? addresses[0];
     if (saved) applySavedAddress(saved._id);
     else {
@@ -141,7 +144,7 @@ export default function CheckoutPage(): ReactNode {
       if (user.phone) setValue('phone', user.phone);
     }
     addressPrefilled.current = true;
-  }, [addressBook.isSuccess, addresses, formState.isDirty, setValue, user]);
+  }, [addressBook.isSuccess, addresses, directFastrr, formState.isDirty, setValue, user]);
   useEffect(() => {
     if (assisted) { setValue('paymentMethod', 'cod'); return; }
     if ((useFastrrPayment && selectedPayment === 'partial') || (testDiscount && selectedPayment === 'cod')) {
@@ -221,21 +224,20 @@ export default function CheckoutPage(): ReactNode {
       window.location.assign(destination.toString());
       return;
     }
-    void handleSubmit(async data => {
-      if (!fastrrEnabled || data.paymentMethod === 'partial' || fastrrOpening.current || fastrrStatusPath) return;
+    const open = async (data?: CheckoutForm): Promise<void> => {
+      if (!fastrrEnabled || data?.paymentMethod === 'partial' || fastrrOpening.current || fastrrStatusPath) return;
       fastrrOpening.current = true;
       setOpeningFastrr(true);
       setPaymentMessage('');
       try {
         const sdk = await loadFastrr();
-        const { fullName, phone, line1, line2, city, state, postalCode, country } = data;
-        const address = { fullName, phone, line1, line2, city, state, postalCode, country };
-        const cod = data.paymentMethod === 'cod';
-        const result = await fastrr.mutateAsync({
-          shippingAddress: address, billingAddress: address, paymentMethod: cod ? 'cod' : 'razorpay',
+        const metaEventId = getOrCreateCheckoutEventId({ items: visibleCartItems, value: orderTotal });
+        const cod = data?.paymentMethod === 'cod';
+        const result = await fastrr.mutateAsync(data ? {
+          shippingAddress: checkoutAddress(data), billingAddress: checkoutAddress(data), paymentMethod: cod ? 'cod' : 'razorpay',
           paymentMode: cod ? 'cod' : 'online', shippingMethod: data.shippingMethod,
-          logisticsQuoteId: logisticsQuote.data?.quoteId, metaEventId: getOrCreateCheckoutEventId({ items: visibleCartItems, value: orderTotal })
-        });
+          logisticsQuoteId: logisticsQuote.data?.quoteId, metaEventId
+        } : { metaEventId });
         const status = new URL('/checkout/fastrr', window.location.origin);
         status.searchParams.set('order', result.orderId);
         if (!result.token) { router.push(status.pathname + status.search); return; }
@@ -248,13 +250,12 @@ export default function CheckoutPage(): ReactNode {
         fastrrOpening.current = false;
         setOpeningFastrr(false);
       }
-    }, () => setPaymentMessage('Check your delivery address before continuing.'))();
+    };
+    if (directFastrr) void open();
+    else void handleSubmit(open, () => setPaymentMessage('Check your delivery address before continuing.'))();
   };
-  const directFastrr = entry === 'bag' && useFastrrPayment;
-  const directReady = Boolean(fastrrEnabled && selectedAddress && postcode && visibleCartItems.length &&
-    cartSyncStatus !== 'syncing' && !logisticsQuote.isFetching && logisticsQuote.data?.cartVersion === cartVersion &&
-    logisticsQuote.data.options.some(option => option.code === selectedShipping) && selectedPayment === 'razorpay' &&
-    (!testDiscount || !coupon));
+  const directReady = Boolean(fastrrEnabled && visibleCartItems.length &&
+    cartSyncStatus === 'idle' && (!testDiscount || !coupon));
   useEffect(() => {
     if (!directFastrr || !directReady || autoOpenedFastrr.current) return;
     autoOpenedFastrr.current = true;
@@ -298,23 +299,16 @@ export default function CheckoutPage(): ReactNode {
     return <main className="px-6 py-32 text-center" aria-busy="true">Preparing checkout…</main>;
   }
   if (directFastrr) {
-    const deliveryUnavailable = Boolean(postcode && !logisticsQuote.isFetching &&
-      logisticsQuote.data?.options.length === 0);
     const message = !fastrrEnabled ? COPY.checkout.fastrr.disabled
       : visibleCartItems.length === 0 ? COPY.cart.emptyTitle
-      : addressBook.isError ? 'Could not load your delivery addresses. Refresh to try again.'
-      : !addressBook.isPending && !selectedAddress ? 'Add a delivery address to continue.'
       : testDiscount && coupon ? COPY.checkout.fastrr.removePilotCoupon
-      : postcode && logisticsQuote.isError ? logisticsQuote.error.message
-      : deliveryUnavailable ? 'Delivery is unavailable for this address.'
+      : cartSyncStatus === 'error' ? 'Could not sync your bag. Return to the bag to try again.'
       : paymentMessage || (fastrrStatusPath ? 'Checkout is open in Fastrr.' : COPY.checkout.fastrr.opening);
     return <main className="mx-auto max-w-xl px-6 py-32 text-center">
       <p role="status">{message}</p>
       {fastrrStatusPath ? <Link href={fastrrStatusPath} className="mt-6 block text-accent-gold">{COPY.checkout.fastrr.checkStatus}</Link> : null}
       {paymentMessage && directReady ? <Button type="button" className="mt-6" disabled={openingFastrr} onClick={event => startFastrr(event.nativeEvent)}>{COPY.checkout.fastrr.continue}</Button> : null}
-      {fastrrEnabled && visibleCartItems.length > 0 && addressBook.isSuccess && (!selectedAddress || logisticsQuote.isError || deliveryUnavailable || paymentMessage) ? <Button type="button" className="mt-6" onClick={() => setAddressSheetOpen(true)}>{selectedAddress ? 'Change delivery address' : 'Add delivery address'}</Button> : null}
       <Link href={ROUTES.cart} className="mt-6 block text-accent-gold">{COPY.checkout.fastrr.returnToBag}</Link>
-      <AddressBottomSheet open={addressSheetOpen} onOpenChange={setAddressSheetOpen} addresses={addresses} selectedAddressId={selectedAddress?._id} customerName={user.name} customerPhone={user.phone} onAddressSelected={address => { autoOpenedFastrr.current = false; setPaymentMessage(''); applyAddress(address); }} />
     </main>;
   }
   return <main className="min-h-dvh pb-28 md:px-6 md:py-28 lg:px-20 lg:py-32">
