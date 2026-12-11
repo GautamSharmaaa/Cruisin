@@ -4,7 +4,7 @@ import {FulfillmentRecordModel} from '../../models/fulfillment-record.model.js';
 import crypto from 'node:crypto';
 import type { HydratedDocument } from 'mongoose';
 import { OrderModel } from '../../models/order.model.js';
-import { ReturnRequestModel } from '../../models/return-request.model.js';
+import { ReturnRequestModel, type ReturnRequestDocument } from '../../models/return-request.model.js';
 import type { ShipmentDocument } from '../../models/shipment.model.js';
 import { ShipmentModel } from '../../models/shipment.model.js';
 import type { ReconcileShipmentResult, ShipmentStatus, TrackingScan } from '../../types/logistics.types.js';
@@ -57,7 +57,9 @@ const reconcileOrderFulfilment = async (orderId: unknown, status: ShipmentStatus
         paymentStatus: { $cond: [{ $and: [{ $or: [{ $eq: ['$paymentMode', 'cod'] }, { $eq: ['$paymentMethod', 'cod'] }] }, { $in: ['$paymentStatus', ['cod_pending', 'paid']] }] }, 'cod_collected', '$paymentStatus'] },
         amountPaid: { $cond: [{ $and: [{ $or: [{ $eq: ['$paymentMode', 'cod'] }, { $eq: ['$paymentMethod', 'cod'] }] }, { $in: ['$paymentStatus', ['cod_pending', 'paid']] }] }, '$total', '$amountPaid'] },
         amountDue: { $cond: [{ $and: [{ $or: [{ $eq: ['$paymentMode', 'cod'] }, { $eq: ['$paymentMethod', 'cod'] }] }, { $in: ['$paymentStatus', ['cod_pending', 'paid']] }] }, 0, '$amountDue'] }
-      } }]
+      } }],
+      // Mongoose 9 rejects update pipelines unless they are opted in per query.
+      { updatePipeline: true }
     );
     return;
   }
@@ -123,7 +125,7 @@ const synchronizeReturnRequest = async (
     await ReturnRequestModel.updateOne(identity, { $set: { reverseShipment: shipment._id } });
     return;
   }
-  const allowedCurrentStatuses: Record<ReturnWorkflowStatus, string[]> = {
+  const allowedCurrentStatuses: Record<ReturnWorkflowStatus, ReturnRequestDocument['status'][]> = {
     reverse_pickup: ['approved'],
     in_transit: ['approved', 'reverse_pickup'],
     warehouse_received: ['approved', 'reverse_pickup', 'in_transit']

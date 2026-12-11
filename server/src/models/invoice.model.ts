@@ -109,15 +109,15 @@ invoiceSchema.index({ 'customer.phone': 1 }, { name: 'invoice_customer_phone' })
 invoiceSchema.index({ grandTotal: 1, invoiceDate: -1 }, { name: 'invoice_total_date' });
 
 const immutableError = (): Error => new Error('Issued invoice snapshots are immutable');
-invoiceSchema.pre('save', function preventIssuedInvoiceSave(next): void {
-  if (!this.isNew) return next(immutableError());
-  next();
+// Mongoose 9 pre middleware has no next(): throw to reject the operation.
+invoiceSchema.pre('save', function preventIssuedInvoiceSave(): void {
+  if (!this.isNew) throw immutableError();
 });
 for (const hook of ['updateOne', 'updateMany', 'findOneAndUpdate', 'replaceOne'] as const) {
-  invoiceSchema.pre(hook, function preventIssuedInvoiceUpdate(next): void { next(immutableError()); });
+  invoiceSchema.pre(hook, function preventIssuedInvoiceUpdate(): void { throw immutableError(); });
 }
 for (const hook of ['deleteOne', 'deleteMany', 'findOneAndDelete'] as const) {
-  invoiceSchema.pre(hook, { query: true, document: false }, function preventIssuedInvoiceDelete(next): void { next(immutableError()); });
+  invoiceSchema.pre(hook, { query: true, document: false }, function preventIssuedInvoiceDelete(): void { throw immutableError(); });
 }
 
 export type InvoiceDocument = InferSchemaType<typeof invoiceSchema>;

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import mongoose, { Types } from 'mongoose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ExchangeRequestModel } from '../../models/exchange-request.model.js';
-import { OrderModel } from '../../models/order.model.js';
+import { OrderModel, type OrderDocument } from '../../models/order.model.js';
 import { ProductModel } from '../../models/product.model.js';
 import { ReturnRequestModel } from '../../models/return-request.model.js';
 import { ShipmentModel } from '../../models/shipment.model.js';
@@ -49,7 +49,7 @@ beforeAll(async () => {
   const baseOrder = { user: customerId, shippingAddress: address, billingAddress: address, paymentMethod: 'razorpay', paymentMode: 'online', paymentProvider: 'razorpay', paymentStatus: 'paid', razorpayPaymentId: 'pay_original_return_order', fulfillmentStatus: 'fulfilled', subtotal: 2_700, tax: 0, shipping: 0, discount: 0, codFee: 0, total: 2_700, amountPaid: 2_700, amountDue: 0, stockReserved: true, items: [
     { product: product._id, variant: product.variants[0]?._id, title: product.title, sku: `${marker}-M`, size: 'M', color: 'Black', quantity: 2, price: 900, image: 'https://example.invalid/m.jpg' },
     { product: product._id, variant: product.variants[1]?._id, title: product.title, sku: `${marker}-L`, size: 'L', color: 'Black', quantity: 1, price: 900, image: 'https://example.invalid/l.jpg' }
-  ] };
+  ] } as unknown as Partial<OrderDocument>;
   const delivered = await OrderModel.create({ ...baseOrder, orderNumber: `CR-${marker}-DELIVERED`, orderStatus: 'delivered' });
   const undelivered = await OrderModel.create({ ...baseOrder, orderNumber: `CR-${marker}-CONFIRMED`, orderStatus: 'confirmed', fulfillmentStatus: 'pending_logistics' });
   const cod = await OrderModel.create({ ...baseOrder, orderNumber: `CR-${marker}-COD`, orderStatus: 'delivered', paymentMethod: 'cod', paymentMode: 'cod', paymentProvider: 'cod', razorpayPaymentId: undefined });
@@ -58,9 +58,9 @@ beforeAll(async () => {
   undeliveredOrderId = String(undelivered._id);
   codOrderId = String(cod._id);
   externalRefundOrderId = String(externalRefund._id);
-  await ShipmentModel.create({ order: delivered._id, shipmentType: 'forward', sourceOrderId: delivered.orderNumber, pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}` });
-  await ShipmentModel.create({ order: cod._id, shipmentType: 'forward', sourceOrderId: cod.orderNumber, pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}:cod` });
-  await ShipmentModel.create({ order: externalRefund._id, shipmentType: 'forward', sourceOrderId: externalRefund.orderNumber, pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}:external-refund` });
+  await ShipmentModel.create({ order: delivered._id, shipmentType: 'forward', sourceOrderId: delivered.orderNumber!, pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}` });
+  await ShipmentModel.create({ order: cod._id, shipmentType: 'forward', sourceOrderId: cod.orderNumber!, pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}:cod` });
+  await ShipmentModel.create({ order: externalRefund._id, shipmentType: 'forward', sourceOrderId: externalRefund.orderNumber!, pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}:external-refund` });
 });
 
 afterAll(async () => {

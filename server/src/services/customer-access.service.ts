@@ -11,8 +11,8 @@ import type { AccessTokenPayload } from '../types/auth.types.js';
 
 const grantSeconds = 30 * 60;
 const sessionSeconds = 15 * 60;
-const customerFilter = { role: 'customer', isActive: true, status: 'active' };
-const adminFilter = { role: { $in: ['admin', 'superadmin'] }, isActive: true, status: 'active' };
+const customerFilter = { role: 'customer', isActive: true, status: 'active' } as const;
+const adminFilter = { role: { $in: ['admin', 'superadmin'] }, isActive: true, status: 'active' } as const;
 const sessionKey = (id: string) => 'customer-access:session:' + id;
 const digest = (actorId: string, phone: string, code: string) =>
   createHmac('sha256', env.JWT_ACCESS_SECRET).update(JSON.stringify([actorId, phone, code])).digest('hex');

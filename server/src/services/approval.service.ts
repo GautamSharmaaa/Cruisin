@@ -19,6 +19,7 @@ import {
 } from "./operations-context.js";
 import { applyStockApproval } from "./inventory-operations.service.js";
 import type { OperationPage } from "../validators/operations.validator.js";
+import type { QueryFilter } from "mongoose";
 export const ApprovalService = {
   async request(
     ctx: OperationsContext,
@@ -90,7 +91,8 @@ export const ApprovalService = {
         ? ["order_exception"]
         : []),
     ];
-    const filter = {
+    // Permission-derived kinds and the status query are plain strings.
+    const filter: QueryFilter<any> = {
       ...(ctx.actor.kind === "employee"
         ? { $or: [{ requester: ctx.actor.id }, { kind: { $in: kinds } }] }
         : {}),
@@ -317,8 +319,9 @@ export const ApprovalService = {
           const note = z
             .object({ note: z.string().min(3).max(2000) })
             .parse(request.proposed);
+          // The stored snapshot is validated as plain strings above.
           const result = await OrderModel.updateOne(
-            { _id: request.entity, ...old },
+            { _id: request.entity, ...old } as QueryFilter<any>,
             {
               $push: {
                 timeline: {

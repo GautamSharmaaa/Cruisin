@@ -1,3 +1,4 @@
+import type { QueryFilter } from "mongoose";
 import { FulfillmentRecordModel } from "../models/fulfillment-record.model.js";
 import { OperationsExceptionModel } from "../models/physical-unit.model.js";
 import { EmployeeTaskService } from "./employee-task.service.js";
@@ -51,7 +52,7 @@ export const OperationsQueryService = {
           ...(ctx.actor.kind === "admin"
             ? {}
             : { $or: [{ requester: ctx.actor.id }, { kind: { $in: kinds } }] }),
-        }),
+        } as QueryFilter<any>),
         ctx.actor.permissions.includes("inventory.view")
           ? PhysicalUnitModel.aggregate([
               { $group: { _id: "$state", count: { $sum: 1 } } },

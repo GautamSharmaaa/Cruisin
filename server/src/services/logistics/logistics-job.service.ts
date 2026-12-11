@@ -1,6 +1,6 @@
 // Governed by .rules v1.0
 import crypto from 'node:crypto';
-import type { ClientSession } from 'mongoose';
+import type { ClientSession, QueryFilter } from 'mongoose';
 import { env } from '../../config/env.js';
 import { redis } from '../../config/redis.js';
 import { LogisticsJobModel, logisticsJobTypes } from '../../models/logistics-job.model.js';
@@ -140,7 +140,8 @@ export const LogisticsJobService = {
   },
 
   async list(input: { page: number; limit: number; status?: string }): Promise<unknown> {
-    const filter = input.status ? { status: input.status } : {};
+    // The admin status query is free text; unknown values simply match nothing.
+    const filter: QueryFilter<any> = input.status ? { status: input.status } : {};
     const [items, total] = await Promise.all([
       LogisticsJobModel.find(filter).sort({ createdAt: -1 }).skip((input.page - 1) * input.limit).limit(input.limit).lean(),
       LogisticsJobModel.countDocuments(filter)

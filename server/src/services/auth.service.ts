@@ -59,7 +59,7 @@ const phoneEmail = (phone: string): string => 'phone-' + sha256(phone).slice(0, 
 const verificationUrl = (token: string): string => `${env.CLIENT_URL}/verify-email?token=${encodeURIComponent(token)}`;
 
 const logSecurityEvent = async (userId: string, type: string, context: RequestContext, riskScore = 0): Promise<void> => {
-  await SecurityEventModel.create({ user: userId, type, ipAddress: context.ipAddress, deviceName: context.deviceFingerprint, userAgent: context.userAgent, riskScore });
+  await SecurityEventModel.create({ user: userId, type, ipAddress: context.ipAddress, deviceName: context.deviceFingerprint, riskScore });
 };
 
 const ensureEmailProvider = async (userId: string, email: string, isVerified: boolean): Promise<void> => {
@@ -289,7 +289,7 @@ export const AuthService = {
     request.verifiedAt = new Date();
     await request.save();
     const phone = normalizePhone(request.phone);
-    const provider = 'whatsapp';
+    const provider = 'whatsapp' as const;
     const providerQuery = { provider, providerPhone: phone };
     const existingProvider = await AuthProviderModel.findOne(providerQuery);
     const existingUser = existingProvider ? await UserModel.findById(existingProvider.user) : await UserModel.findOne({ $or: [{ phone }, { whatsappNumber: phone }] });
@@ -366,7 +366,7 @@ export const AuthService = {
       throw new ApiError(400, 'Invalid OTP');
     }
     const phone = normalizePhone(request.phone);
-    const providerName = 'whatsapp';
+    const providerName = 'whatsapp' as const;
     const query = { provider: providerName, providerPhone: phone };
     const existing = await AuthProviderModel.findOne(query);
     if (existing && String(existing.user) !== userId) throw new ApiError(409, 'Provider already linked to another account');

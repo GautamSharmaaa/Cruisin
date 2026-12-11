@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Types } from 'mongoose';
 import { BannerModel } from '../models/banner.model.js';
 import { CategoryModel } from '../models/category.model.js';
-import { CMSMediaModel, CMSPageModel, CMSSectionModel, CMSVersionModel } from '../models/cms.model.js';
+import { CMSMediaModel, CMSPageModel, CMSSectionModel, CMSVersionModel, type CMSSectionDocument } from '../models/cms.model.js';
 import { ProductModel } from '../models/product.model.js';
 import { ApiError } from '../utils/api-error.js';
 
@@ -151,7 +151,7 @@ const sanitizePublicSection = (section: Record<string, unknown>): Record<string,
 };
 
 const loadPublishedSections = async (pageId: unknown, at: Date): Promise<Record<string, unknown>[]> => {
-  return CMSSectionModel.find({ pageId, status: 'published', active: true, ...scheduleQuery(at) }).sort(sectionSort).populate({ path: 'products', match: publicCmsProductQuery, select: publicCmsProductProjection }).populate('categories').lean();
+  return CMSSectionModel.find({ pageId: pageId as Types.ObjectId, status: 'published', active: true, ...scheduleQuery(at) }).sort(sectionSort).populate({ path: 'products', match: publicCmsProductQuery, select: publicCmsProductProjection }).populate('categories').lean();
 };
 
 const stripSectionForRestore = (section: Record<string, unknown>, pageId: Types.ObjectId, index: number): Record<string, unknown> => {
@@ -196,7 +196,7 @@ export const CmsService = {
   async createSection(pageId: string, input: CmsSectionInput): Promise<unknown> {
     if(input.type==='orbit_cards'&&!readOrbitContent((input.content??{}) as Record<string,unknown>))throw new ApiError(400,'Orbit cards require 3–12 valid images, labels and destinations, and a cycle between 16 and 120 seconds.');
     const count = await CMSSectionModel.countDocuments({ pageId, status: { $ne: 'archived' } });
-    return CMSSectionModel.create({ ...input, pageId, sortOrder: input.sortOrder ?? count, pageTarget: input.pageTarget ?? 'home' });
+    return CMSSectionModel.create({ ...input, pageId, sortOrder: input.sortOrder ?? count, pageTarget: input.pageTarget ?? 'home' } as unknown as Partial<CMSSectionDocument>);
   },
 
   async updateSection(id: string, input: CmsSectionInput): Promise<unknown> {

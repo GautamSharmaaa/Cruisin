@@ -2,7 +2,7 @@ import { literalSearch } from "../utils/literal-search.js";
 import { stockActor } from "./stock-actor-context.js";
 import { authorizeAttachments } from "./media/media.service.js";
 import { randomUUID } from "node:crypto";
-import mongoose, { Types, type ClientSession } from "mongoose";
+import mongoose, { Types, type ClientSession, type QueryFilter } from "mongoose";
 import { z } from "zod";
 import QRCode from "qrcode";
 import { ReturnRequestModel } from "../models/return-request.model.js";
@@ -55,8 +55,8 @@ export const recordOrderStockMovement = async (
     await StockMovementModel.create(
       [
         {
-          product: item.product,
-          variant: item.variant,
+          product: item.product as Types.ObjectId,
+          variant: item.variant as Types.ObjectId,
           sku: variant.sku,
           delta,
           reason,
@@ -202,10 +202,11 @@ const packingAccess = async (
     !["ASSIGNED", "IN_PROGRESS", "REWORK_REQUIRED"].includes(task.status)
   )
     throw new ApiError(404, "Active assigned packaging task not found");
+  // "refunded" is not an order status; kept so the query is unchanged.
   const order = await OrderModel.findOne({
     _id: orderId,
     orderStatus: { $nin: ["cancelled", "delivered", "refunded"] },
-  }).session(session ?? null);
+  } as QueryFilter<any>).session(session ?? null);
   if (!order) throw new ApiError(409, "Order cannot be packed");
   return order;
 };

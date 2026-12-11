@@ -1,7 +1,7 @@
 import { ApprovalRequestModel } from "../models/approval-request.model.js";
 import { EmployeeModel } from "../models/employee.model.js";
 import { randomUUID } from "node:crypto";
-import mongoose, { Types, type ClientSession } from "mongoose";
+import mongoose, { Types, type ClientSession, type QueryFilter } from "mongoose";
 import QRCode from "qrcode";
 import { z } from "zod";
 import {
@@ -238,7 +238,8 @@ export const transitionOrderUnits = async (
   shipment?: string,
   awb?: string,
 ): Promise<void> => {
-  const units = await PhysicalUnitModel.find({ order, state: from }).session(
+  // `from` is a caller-supplied unit state string.
+  const units = await PhysicalUnitModel.find({ order, state: from } as QueryFilter<any>).session(
     session ?? null,
   );
   if (!units.length)
@@ -309,7 +310,7 @@ export const reservePhysicalUnits = async (
     for (let i = 0; i < item.quantity; i++) {
       const unit = await PhysicalUnitModel.findOneAndUpdate(
         {
-          variant: item.variant,
+          variant: item.variant as Types.ObjectId,
           state: "PACKED_AVAILABLE",
           order: { $exists: false },
         },
@@ -369,7 +370,7 @@ export const releasePhysicalUnits = async (
 export const PhysicalUnitsService = {
   async list(ctx: OperationsContext, page: OperationPage & { variant?: string }) {
     permit(ctx, "inventory.view");
-    const filter = {
+    const filter: QueryFilter<any> = {
       ...(page.variant ? { variant: page.variant } : {}),
       ...(page.status ? { state: page.status } : {}),
       ...(page.q

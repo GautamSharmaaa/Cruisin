@@ -1,4 +1,5 @@
 // Governed by .rules v1.0
+import type { Types } from 'mongoose';
 import { CategoryModel } from '../models/category.model.js';
 import { CollectionModel } from '../models/collection.model.js';
 import { MegaMenuCollectionCardModel, MegaMenuColumnModel, MegaMenuLinkModel, MegaMenuPromoModel, NavigationItemModel } from '../models/navigation.model.js';
@@ -129,13 +130,13 @@ const menuHref = (navSlug: string, label: string): { href: string; linkedType: '
   return { href: root === 'category' ? '/category/' + slug : '/category/' + root + '/' + slug, linkedType: 'category' };
 };
 
-const clearNavColumns = async (navItemId: unknown): Promise<void> => {
+const clearNavColumns = async (navItemId: Types.ObjectId): Promise<void> => {
   const columns = await MegaMenuColumnModel.find({ navItemId }).select('_id').lean();
   await MegaMenuLinkModel.deleteMany({ columnId: { $in: columns.map((column) => column._id) } });
   await MegaMenuColumnModel.deleteMany({ navItemId });
 };
 
-const seedColumnsForNav = async (navItemId: unknown, group: (typeof menuGroups)[number]): Promise<void> => {
+const seedColumnsForNav = async (navItemId: Types.ObjectId, group: (typeof menuGroups)[number]): Promise<void> => {
   for (const [columnIndex, column] of group.columns.entries()) {
     const menuColumn = await MegaMenuColumnModel.create({ navItemId, title: column.title, sortOrder: columnIndex, isVisible: true });
     await MegaMenuLinkModel.insertMany(column.links.map((label, linkIndex) => {

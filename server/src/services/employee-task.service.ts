@@ -1,7 +1,7 @@
 import { PhysicalUnitModel } from "../models/physical-unit.model.js";
 import { publishedSop } from "./sop-access.service.js";
 import { literalSearch } from "../utils/literal-search.js";
-import type { FilterQuery, ClientSession } from "mongoose";
+import type { QueryFilter, ClientSession } from "mongoose";
 import type { TaskStatus } from "@cruisin/contracts";
 import { authorizeAttachments } from "./media/media.service.js";
 import { z } from "zod";
@@ -137,7 +137,7 @@ export const EmployeeTaskService = {
 
   async list(ctx: OperationsContext, page: OperationPage): Promise<unknown> {
     permit(ctx, "tasks.view");
-    const filter: FilterQuery<unknown> = { ...scope(ctx) };
+    const filter: QueryFilter<unknown> = { ...scope(ctx) };
     if (page.status) filter.status = page.status;
     if (page.q)
       filter.title = {

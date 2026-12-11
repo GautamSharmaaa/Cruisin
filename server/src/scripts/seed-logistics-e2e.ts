@@ -6,9 +6,9 @@ import { connectDb, disconnectDb } from '../config/db.js';
 import { CartModel } from '../models/cart.model.js';
 import { CategoryModel } from '../models/category.model.js';
 import { applicationModels } from '../models/model-registry.js';
-import { OrderModel } from '../models/order.model.js';
+import { OrderModel, type OrderDocument } from '../models/order.model.js';
 import { ProductModel } from '../models/product.model.js';
-import { ShipmentModel } from '../models/shipment.model.js';
+import { ShipmentModel, type ShipmentDocument } from '../models/shipment.model.js';
 import { SiteSettingsModel } from '../models/site-settings.model.js';
 import { UserModel } from '../models/user.model.js';
 
@@ -139,7 +139,7 @@ const forwardShipment = (id: string, orderId: string, sourceOrderId: string, awb
   package: parcel,
   deliveredDate: status === 'delivered' ? new Date(Date.now() - 86_400_000) : undefined,
   idempotencyKey: `forward:${orderId}`
-});
+}) as unknown as Partial<ShipmentDocument>;
 
 const seed = async (): Promise<void> => {
   assertIsolatedTarget();
@@ -307,7 +307,7 @@ const seed = async (): Promise<void> => {
         refunds: [],
         timeline: [{ status: 'cancelled', timestamp: new Date(), note: 'Explicit isolated test-order deletion fixture' }]
       }
-    ]);
+    ] as unknown as Partial<OrderDocument>[]);
     await ShipmentModel.create([
       forwardShipment(fixtureIds.ndrShipment, fixtureIds.ndrOrder, 'CR-E2E-NDR', 'MOCKAWBNDR001', 'awb_assigned'),
       forwardShipment(fixtureIds.rtoShipment, fixtureIds.rtoOrder, 'CR-E2E-RTO', 'MOCKAWBNDR002', 'awb_assigned'),

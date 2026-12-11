@@ -98,7 +98,7 @@ const categoryFromFilter = async (category?: string, publicOnly = false): Promis
 
 const descendantIds = async (id: unknown): Promise<unknown[]> => {
   const ids: unknown[] = [id];
-  const children = await CategoryModel.find({ parent: id }).select('_id').lean();
+  const children = await CategoryModel.find({ parent: id as Types.ObjectId }).select('_id').lean();
   for (const child of children) {
     ids.push(...await descendantIds(child._id));
   }

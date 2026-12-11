@@ -1,12 +1,13 @@
 // Governed by .rules v1.0
 import mongoose, { Types } from 'mongoose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { OrderModel } from '../models/order.model.js';
+import { OrderModel, type OrderDocument } from '../models/order.model.js';
 import { OrderManagementService } from './order-management.service.js';
 
 const prefix = 'CR-ORDER-MGMT-QA-';
 const adminId = new Types.ObjectId().toString();
 const address = { fullName: 'Test Customer', phone: '9000000000', line1: 'Test address', city: 'Bengaluru', state: 'Karnataka', postalCode: '560001', country: 'India' };
+// Mongoose 9 types create() input strictly; these fixtures use plain strings.
 const order = (suffix: string, patch: Record<string, unknown> = {}) => ({
   user: new Types.ObjectId(),
   items: [{ product: new Types.ObjectId(), variant: new Types.ObjectId(), title: 'Test Tee', sku: `TEST-${suffix}`, quantity: 1, price: 100, image: 'https://example.invalid/test.jpg' }],
@@ -30,7 +31,7 @@ const order = (suffix: string, patch: Record<string, unknown> = {}) => ({
   stockReserved: false,
   isTestOrder: true,
   ...patch
-});
+}) as unknown as Partial<OrderDocument>;
 
 beforeAll(async () => {
   if (mongoose.connection.readyState === 0) await mongoose.connect(process.env.MONGODB_URI!);

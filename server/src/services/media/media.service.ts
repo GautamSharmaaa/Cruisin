@@ -12,7 +12,7 @@ import {
   randomBytes,
   randomUUID,
 } from "node:crypto";
-import type { ClientSession } from "mongoose";
+import type { ClientSession, QueryFilter } from "mongoose";
 import { env } from "../../config/env.js";
 import {
   MediaAssetModel,
@@ -101,7 +101,7 @@ const ownedOrVisible = async (ctx: OperationsContext, id: string) => {
       await ApprovalRequestModel.exists({
         kind: { $in: reviewKinds },
         $or: [{ evidence: id }, { "proposed.attachments": id }],
-      })
+      } as QueryFilter<any>)
     )
       return asset;
     const employee = await EmployeeModel.findById(ctx.actor.id);
@@ -137,8 +137,8 @@ const ownedOrVisible = async (ctx: OperationsContext, id: string) => {
     const parcelEvidence = await FulfillmentRecordModel.exists({
       order: { $in: assigned.map((t) => t.order) },
       evidence: id,
-    });
-    const historical=await UnitInspectionModel.exists({unitId:{$in:assigned.map(t=>t.unit).filter(Boolean)},"snapshot.evidence":id});
+    } as QueryFilter<any>);
+    const historical=await UnitInspectionModel.exists({unitId:{$in:assigned.map(t=>t.unit).filter(Boolean)},"snapshot.evidence":id} as QueryFilter<any>);
     if (unitEvidence || parcelEvidence||historical) return asset;
   }
   throw new ApiError(404, "Media not found");

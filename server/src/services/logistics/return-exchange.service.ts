@@ -587,7 +587,7 @@ export const ReturnExchangeService = {
         return sum + requestItems.filter((candidate) => String(candidate.variant) === variantId).reduce((itemSum, candidate) => itemSum + candidate.quantity, 0);
       }, 0) + activeExchanges.reduce((sum, request) => String(request.originalItem?.variant) === variantId ? sum + (request.originalItem?.quantity ?? 0) : sum, 0);
       if (quantity > item.quantity - alreadyRequested) throw new ApiError(409, 'Return quantity exceeds the remaining eligible quantity');
-      return { product: item.product, variant: item.variant, sku: item.sku, title: item.title, size: item.size ?? undefined, color: item.color ?? undefined, quantity };
+      return { product: item.product as Types.ObjectId, variant: item.variant as Types.ObjectId, sku: item.sku, title: item.title, size: item.size ?? undefined, color: item.color ?? undefined, quantity };
     });
     const evidence = input.evidence.map((photo) => UploadService.validateReturnEvidence(photo, customerId));
     const selectedGross = selected.reduce((sum, item) => {
@@ -700,7 +700,7 @@ export const ReturnExchangeService = {
       requestNumber: requestNumber('EXC'),
       order: order._id,
       customer: objectId(customerId),
-      originalItem: { product: item.product, variant: item.variant, sku: item.sku, quantity: input.quantity },
+      originalItem: { product: item.product as Types.ObjectId, variant: item.variant as Types.ObjectId, sku: item.sku, quantity: input.quantity },
       requestedVariant: variant._id,
       requestedSku: variant.sku,
       additionalAmount: Math.max(0, (variant.priceOverride ?? variant.price) - item.price) * input.quantity,

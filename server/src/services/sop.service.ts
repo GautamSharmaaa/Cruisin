@@ -2,7 +2,7 @@ import { publishedSop, publishedSopPipeline } from "./sop-access.service.js";
 import { literalSearch } from "../utils/literal-search.js";
 import { authorizeAttachments } from "./media/media.service.js";
 import { z } from "zod";
-import type { ClientSession } from "mongoose";
+import type { ClientSession, QueryFilter } from "mongoose";
 import { EmployeeModel } from "../models/employee.model.js";
 import {
   SopDocumentModel,
@@ -81,7 +81,7 @@ export const SopService = {
         pages: Math.ceil(total / page.limit),
       };
     }
-    const filter = { ...scope, ...q };
+    const filter: QueryFilter<any> = { ...scope, ...q };
     const [items, total] = await Promise.all([
       SopDocumentModel.find(filter)
         .sort({ updatedAt: -1 })

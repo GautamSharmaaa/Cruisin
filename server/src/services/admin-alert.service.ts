@@ -29,7 +29,7 @@ export async function saveAdminAlertSettings(recipients: string[]) {
       enabledSince: { $cond: [resetCursor, '$$NOW', '$enabledSince'] },
       cursors: { $cond: [resetCursor, {}, '$cursors'] },
     },
-  }], { upsert: true });
+  }], { upsert: true, updatePipeline: true });
   return getAdminAlertSettings();
 }
 

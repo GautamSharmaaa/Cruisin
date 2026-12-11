@@ -15,7 +15,7 @@ await mongoose.connect(env.MONGODB_URI, { autoIndex: false, maxPoolSize: 2, serv
 try {
   const eligible = {
     archivedAt: { $exists: false },
-    orderStatus: { $in: ['placed', 'confirmed', 'processing', 'shipped', 'delivered', 'returned'] }
+    orderStatus: { $in: ['placed', 'confirmed', 'processing', 'shipped', 'delivered', 'returned'] as const }
   };
   const [ordersScanned, eligibleOrders, existingInvoices] = await Promise.all([OrderModel.estimatedDocumentCount(), OrderModel.countDocuments(eligible), InvoiceModel.estimatedDocumentCount()]);
   const candidates = await OrderModel.find(eligible).select('_id orderNumber createdAt').sort({ createdAt: 1, _id: 1 }).limit(limit).lean();

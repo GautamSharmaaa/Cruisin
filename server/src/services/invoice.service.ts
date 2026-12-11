@@ -1,5 +1,5 @@
 // Governed by .rules v1.0
-import { Types, type FilterQuery, type PipelineStage } from "mongoose";
+import { Types, type QueryFilter, type PipelineStage } from "mongoose";
 import { InvoiceCounterModel } from "../models/invoice-counter.model.js";
 import { InvoiceDownloadStatusModel } from "../models/invoice-download-status.model.js";
 import { InvoiceModel, type InvoiceDocument } from "../models/invoice.model.js";
@@ -29,7 +29,7 @@ export interface InvoiceFilters {
   paymentMethod?: string;
   paymentStatus?: string;
   orderStatus?: string;
-  invoiceStatus?: string;
+  invoiceStatus?: 'generated' | 'void';
   state?: string;
   minAmount?: number;
   maxAmount?: number;
@@ -216,8 +216,8 @@ const normalizeAddress = (
   country: address.country ?? "India",
 });
 
-const buildMatch = (filters: InvoiceFilters): FilterQuery<InvoiceDocument> => {
-  const match: FilterQuery<InvoiceDocument> = {};
+const buildMatch = (filters: InvoiceFilters): QueryFilter<InvoiceDocument> => {
+  const match: QueryFilter<InvoiceDocument> = {};
   if (filters.search) {
     const search = new RegExp(regexEscape(filters.search.trim()), "i");
     match.$or = [
@@ -465,7 +465,7 @@ export const InvoiceService = {
     remainingEligible: number;
   }> {
     const safeLimit = Math.min(10, Math.max(1, Math.trunc(limit)));
-    const eligibleMatch: FilterQuery<OrderSnapshot> = {
+    const eligibleMatch = {
       archivedAt: { $exists: false },
       orderStatus: {
         $in: [
@@ -475,7 +475,7 @@ export const InvoiceService = {
           "shipped",
           "delivered",
           "returned",
-        ],
+        ] as const,
       },
     };
     const [eligibleOrders, missing] = await Promise.all([

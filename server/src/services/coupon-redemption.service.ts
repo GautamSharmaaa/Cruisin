@@ -34,7 +34,7 @@ const historicalUses = async (customerId: string, couponCode: string, session?: 
 
 export const couponUsesForCustomer = async (customerId: string, coupon: CouponForRedemption): Promise<number> => {
   const [counter, legacyUses] = await Promise.all([
-    CouponUsageCounterModel.findOne({ customer: customerId, coupon: coupon._id }).select('usedCount').lean(),
+    CouponUsageCounterModel.findOne({ customer: customerId, coupon: coupon._id as Types.ObjectId }).select('usedCount').lean(),
     historicalUses(customerId, coupon.code)
   ]);
   return Math.max(counter?.usedCount ?? 0, legacyUses);

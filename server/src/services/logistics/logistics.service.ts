@@ -5,7 +5,7 @@ import {recordOrderStockMovement} from "../inventory-operations.service.js";
 import crypto from "node:crypto";
 import { Types } from "mongoose";
 import { logisticsConfig, logisticsIsMock } from "../../config/logistics.js";
-import { LogisticsAuditModel } from "../../models/logistics-audit.model.js";
+import { LogisticsAuditModel, type LogisticsAuditDocument } from "../../models/logistics-audit.model.js";
 import { LogisticsQuoteModel } from "../../models/logistics-quote.model.js";
 import { OrderModel } from "../../models/order.model.js";
 import { ProductModel } from "../../models/product.model.js";
@@ -101,7 +101,7 @@ const audit = async (input: {
   correlationId?: string;
 }): Promise<void> => {
   try {
-    await LogisticsAuditModel.create(input);
+    await LogisticsAuditModel.create(input as Partial<LogisticsAuditDocument>);
   } catch (error) {
     logger.error("Logistics audit record could not be stored", {
       action: input.action,
@@ -273,7 +273,7 @@ const confirmedFastrrOrder = {
   paymentProvider: "fastrr",
   paymentStatus: { $in: ["paid", "cod_pending"] },
   orderStatus: { $nin: ["pending", "cancelled"] },
-};
+} as const;
 
 type OrderDocument = InstanceType<typeof OrderModel>;
 
@@ -320,7 +320,7 @@ export const LogisticsService = {
    */
   async adoptFastrrShipment(reference: string | undefined) {
     if (!reference || env.FASTRR_SHIPMENT_OWNER !== "fastrr") return null;
-    const candidates: Array<Record<string, unknown>> = [{ fastrrOrderId: reference }, { orderNumber: reference }];
+    const candidates: Array<{ fastrrOrderId: string } | { orderNumber: string } | { _id: Types.ObjectId }> = [{ fastrrOrderId: reference }, { orderNumber: reference }];
     if (/^[a-f0-9]{24}$/i.test(reference)) candidates.push({ _id: objectId(reference) });
     const order = await OrderModel.findOne({ ...confirmedFastrrOrder, $or: candidates });
     return order ? createFastrrShipmentRecord(order, reference) : null;
@@ -1295,7 +1295,7 @@ export const LogisticsService = {
       "provider_order_created", "awb_assigned", "pickup_scheduled", "out_for_pickup", "picked_up",
       "shipped", "in_transit", "reached_destination_hub", "out_for_delivery", "delivery_exception",
       "ndr", "rto_initiated", "rto_in_transit",
-    ];
+    ] as const;
     const [activeShipments, lastWebhook, lastReconciliation, syncFailures] = await Promise.all([
       ShipmentModel.countDocuments({ provider: "shiprocket", shipmentStatus: { $in: activeStatuses } }),
       ShipmentModel.findOne({ lastWebhookAt: { $exists: true } }).sort({ lastWebhookAt: -1 }).select("lastWebhookAt").lean(),

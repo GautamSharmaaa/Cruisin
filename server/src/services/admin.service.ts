@@ -1,4 +1,5 @@
 // Governed by .rules v1.0
+import type { Types } from 'mongoose';
 import { CategoryModel } from '../models/category.model.js';
 import { CollectionModel } from '../models/collection.model.js';
 import { OrderModel } from '../models/order.model.js';
@@ -382,8 +383,8 @@ export const AdminService = {
     const summary = summarizeOrders(orders, users, start, end);
     const previousSummary = summarizeOrders(previousOrders, users, startOfIstDay(previousStartDate), endOfIstDay(previousEndDate));
     const [rtoOrderIds, previousRtoOrderIds] = await Promise.all([
-      ShipmentModel.distinct('order', { order: { $in: orders.filter(isBusinessOrder).map((order) => order._id) }, shipmentStatus: { $in: ['rto_initiated', 'rto_in_transit', 'rto_delivered'] } }),
-      ShipmentModel.distinct('order', { order: { $in: previousOrders.filter(isBusinessOrder).map((order) => order._id) }, shipmentStatus: { $in: ['rto_initiated', 'rto_in_transit', 'rto_delivered'] } })
+      ShipmentModel.distinct('order', { order: { $in: orders.filter(isBusinessOrder).map((order) => order._id as Types.ObjectId) }, shipmentStatus: { $in: ['rto_initiated', 'rto_in_transit', 'rto_delivered'] as const } }),
+      ShipmentModel.distinct('order', { order: { $in: previousOrders.filter(isBusinessOrder).map((order) => order._id as Types.ObjectId) }, shipmentStatus: { $in: ['rto_initiated', 'rto_in_transit', 'rto_delivered'] as const } })
     ]);
     summary.rtoOrders = rtoOrderIds.length;
     previousSummary.rtoOrders = previousRtoOrderIds.length;
