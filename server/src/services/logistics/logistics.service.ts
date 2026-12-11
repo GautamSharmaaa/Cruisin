@@ -330,15 +330,21 @@ export const LogisticsService = {
    * Fallback when no Shiprocket webhook names a Fastrr order: search Shiprocket for recent
    * confirmed Fastrr orders that still lack a local shipment, then pull AWB and status.
    */
-  async linkFastrrShipments(limit = 10): Promise<number> {
+  async linkFastrrShipments(maxLookups = 12): Promise<number> {
     if (env.FASTRR_SHIPMENT_OWNER !== "fastrr") return 0;
+    // Each order costs up to three Shiprocket searches, so cap the orders per 5-minute run
+    // and only look back 3 days (older orders link through Shiprocket webhooks or the admin button).
     const orders = await OrderModel.find({
       ...confirmedFastrrOrder,
-      createdAt: { $gte: new Date(Date.now() - 14 * 24 * 60 * 60_000), $lte: new Date(Date.now() - 2 * 60_000) },
-    }).select("_id").sort({ createdAt: -1 }).limit(50).lean();
+      createdAt: { $gte: new Date(Date.now() - 3 * 24 * 60 * 60_000), $lte: new Date(Date.now() - 2 * 60_000) },
+    }).select("_id").sort({ createdAt: -1 }).limit(60).lean();
     let linked = 0;
+    let looked = 0;
     for (const order of orders) {
-      if (linked >= limit) break;
+      if (looked >= maxLookups) break;
+      const current = await ShipmentModel.findOne({ order: order._id, shipmentType: "forward" }).select("providerOrderId providerShipmentId awb").lean();
+      if (current?.providerOrderId || current?.providerShipmentId || current?.awb) continue;
+      looked += 1;
       if (await this.linkFastrrShipment(String(order._id)).catch(() => null)) linked += 1;
     }
     return linked;
