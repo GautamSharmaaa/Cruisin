@@ -3,11 +3,12 @@
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { LoginRequiredModal } from '@/components/auth/login-required-modal';
+import { useFastrrLoginConfig } from '@/components/auth/fastrr-sign-in';
 import {compactAuthQuery} from '@/lib/auth-presentation';
 import { useMobileAuthSheet } from '@/components/auth/mobile-auth-sheet-provider';
 import { DeliveryPrice } from '@/components/cart/delivery-price';
 import { COPY } from '@/constants/copy';
-import { BAG_CHECKOUT_URL } from '@/constants/routes';
+import { BAG_CHECKOUT_URL, ROUTES } from '@/constants/routes';
 import { useCartRecommendations } from '@/hooks/useCartRecommendations';
 import { combinedCartDiscount, recommendationBundleDiscount } from '@/lib/bundle-discount';
 import { isCustomerVisibleProduct } from '@/lib/customer-state';
@@ -30,6 +31,7 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
   const user = useAuthStore((state) => state.user);
   const isAuthInitialized = useAuthStore((state) => state.isInitialized);
   const { openMobileAuth } = useMobileAuthSheet();
+  const shiprocketLogin = useFastrrLoginConfig();
   const [prompt, setPrompt] = useState(false);
   const cartItems = useCartStore((state) => state.items);
   const coupon = useCartStore((state) => state.coupon);
@@ -46,6 +48,10 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
   const requestCheckoutAuthentication = (): void => {
     const mobile = window.matchMedia(compactAuthQuery).matches;
     if (!mobile) {
+      if (shiprocketLogin.data?.enabled) {
+        window.location.assign(ROUTES.login + '?redirect=' + encodeURIComponent(BAG_CHECKOUT_URL));
+        return;
+      }
       setPrompt(true);
       return;
     }

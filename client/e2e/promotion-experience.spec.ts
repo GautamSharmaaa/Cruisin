@@ -176,4 +176,19 @@ for (const width of [1280, 390]) {
     expect(sessions[0]).not.toHaveProperty('shippingAddress');
     expect(sessions[0]).not.toHaveProperty('logisticsQuoteId');
   });
+
+  test(`Bag opens Shiprocket phone sign-in at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await seedCart(page);
+    await page.route('**/api/v1/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/auth/fastrr/config')) return route.fulfill({ status: 200, json: envelope({ enabled: true }) });
+      if (path.endsWith('/auth/refresh')) return route.fulfill({ status: 401, json: { success: false } });
+      return apiRoute(route, null);
+    });
+    await page.goto('/cart');
+    await page.getByRole('link', { name: /Proceed to checkout/i }).click();
+    await expect(page.getByLabel('Indian mobile number')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Checkout', exact: true })).toHaveCount(0);
+  });
 }

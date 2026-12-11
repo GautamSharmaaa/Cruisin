@@ -230,19 +230,18 @@ export default function CheckoutPage(): ReactNode {
       setOpeningFastrr(true);
       setPaymentMessage('');
       try {
-        const sdk = await loadFastrr();
         const metaEventId = getOrCreateCheckoutEventId({ items: visibleCartItems, value: orderTotal });
         const cod = data?.paymentMethod === 'cod';
-        const result = await fastrr.mutateAsync(data ? {
+        const [sdk, result] = await Promise.all([loadFastrr(), fastrr.mutateAsync(data ? {
           shippingAddress: checkoutAddress(data), billingAddress: checkoutAddress(data), paymentMethod: cod ? 'cod' : 'razorpay',
           paymentMode: cod ? 'cod' : 'online', shippingMethod: data.shippingMethod,
           logisticsQuoteId: logisticsQuote.data?.quoteId, metaEventId
-        } : { metaEventId });
+        } : { metaEventId })]);
         const status = new URL('/checkout/fastrr', window.location.origin);
         status.searchParams.set('order', result.orderId);
         if (!result.token) { router.push(status.pathname + status.search); return; }
-        setFastrrStatusPath(status.pathname + status.search);
         sdk.addToCart(nativeEvent, result.token, { fallbackUrl: status.toString() });
+        setFastrrStatusPath(status.pathname + status.search);
         trackCheckoutPaymentSelected({ items: visibleCartItems, value: orderTotal }, cod ? 'cod' : 'online');
       } catch (error) {
         setPaymentMessage(error instanceof Error ? error.message : COPY.checkout.fastrr.unavailable);

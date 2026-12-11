@@ -583,6 +583,21 @@ const resumeFastrrAttempt = (order: Parameters<typeof fastrrSessionResponse>[0] 
   return fastrrSessionResponse(order);
 };
 
+const activeFastrrCheckout = (userId: string) => OrderModel.findOne({
+  user: userId, paymentProvider: 'fastrr', orderStatus: 'pending',
+  paymentStatus: { $in: ['pending', 'authorized'] }, stockReserved: true
+}).select(fastrrPrivateFields).sort({ createdAt: -1 });
+
+const resumeHostedFastrrCheckout = (
+  order: NonNullable<Awaited<ReturnType<typeof activeFastrrCheckout>>>,
+  cart: { _id: unknown; version?: number | null }
+) => {
+  const response = fastrrSessionResponse(order);
+  // A different bag must never silently open a payable checkout for old items.
+  return String(order.fastrrCartId) === String(cart._id) && order.checkoutCartVersion === (cart.version ?? 0)
+    ? response : { ...response, token: undefined };
+};
+
 const releaseActiveReservation = async (orderId: string, outcome: 'failed' | 'cancelled', note: string, providerOrderId?: string): Promise<unknown | null> => withMongoTransaction(async (session) => {
   const query = OrderModel.findOne({ _id: orderId, stockReserved: true, amountPaid: 0, paymentStatus: { $in: ['pending', 'failed'] }, paymentSettlementStartedAt: { $exists: false } });
   if (session) query.session(session);
@@ -762,6 +777,15 @@ export const OrderService = {
       return fastrrSessionResponse(existing);
     }
 
+    if (hosted) {
+      const cart = await CartModel.findOne({ user: userId }).select('version');
+      if (cart) {
+        enforceCartVersion(cart, input.expectedCartVersion);
+        const pending = await activeFastrrCheckout(userId);
+        if (pending) return resumeHostedFastrrCheckout(pending, cart);
+      }
+    }
+
     const client = fastrrClient();
     const cod = quoted?.paymentMode === 'cod';
     if (hosted && env.FASTRR_SHIPMENT_OWNER !== 'fastrr') throw new ApiError(404, 'Hosted Fastrr delivery is unavailable');
@@ -813,6 +837,10 @@ export const OrderService = {
           assertHostedAttempt(existing.checkoutRequestHash);
           return fastrrSessionResponse(existing);
         }
+      }
+      if (hosted) {
+        const pending = await activeFastrrCheckout(userId);
+        if (pending) return resumeHostedFastrrCheckout(pending, cart);
       }
       throw error;
     }

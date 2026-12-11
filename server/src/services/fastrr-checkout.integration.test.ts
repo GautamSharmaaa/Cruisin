@@ -145,6 +145,12 @@ describe('Fastrr order webhooks and settlement', () => {
       settings.FASTRR_CHECKOUT_ONLY = false;
       expect((await ProductModel.findById(product._id).lean())?.variants[0]?.stock).toBe(3);
       await expect(OrderService.startFastrr(String(user), { ...input, idempotencyKey: 'another-attempt' })).rejects.toMatchObject({ statusCode: 409 });
+      await expect(OrderService.startFastrr(String(user), { idempotencyKey: 'new-browser', expectedCartVersion: 4 })).resolves.toEqual(first);
+      await CartModel.updateOne({ user }, { $inc: { version: 1 } });
+      await expect(OrderService.startFastrr(String(user), { idempotencyKey: 'changed-bag', expectedCartVersion: 5 })).resolves.toEqual({
+        orderId: first.orderId, state: 'pending', token: undefined
+      });
+      await CartModel.updateOne({ user }, { $set: { version: 4 } });
       await OrderService.finalizeFastrr(first.orderId, {
         order_id: id, status: 'SUCCESS', payment_type: 'PREPAID', payment_status: 'Success',
         shipping_plan: 'Standard', shipping_charges: 0, subtotal_price: 1798, total_discount: 1780.02,
