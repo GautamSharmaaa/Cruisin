@@ -13,6 +13,9 @@ export const authLimiter = rateLimit({ windowMs: 60_000, limit: relaxedLimit(5),
 export const otpRequestLimiter = rateLimit({ windowMs: 60_000, limit: relaxedLimit(5), store: store('otp-request'), standardHeaders: true, legacyHeaders: false, handler: (_req, res) => { res.status(429).json(new ApiResponse(null, 'Too many OTP requests', ['RATE_LIMITED'])); } });
 export const otpVerifyLimiter = rateLimit({ windowMs: 60_000, limit: relaxedLimit(5), store: store('otp-verify'), standardHeaders: true, legacyHeaders: false, handler: (_req, res) => { res.status(429).json(new ApiResponse(null, 'Too many OTP verification attempts', ['RATE_LIMITED'])); } });
 export const uploadLimiter = rateLimit({ windowMs: 60_000, limit: relaxedLimit(10), store: store('upload'), standardHeaders: true, legacyHeaders: false, handler: (_req, res) => { res.status(429).json(new ApiResponse(null, 'Too many upload requests', ['RATE_LIMITED'])); } });
+// Signed-out Fastrr checkout reserves stock, and its status page polls every few seconds.
+export const fastrrGuestCheckoutLimiter = rateLimit({ windowMs: 60_000, limit: relaxedLimit(20), store: store('fastrr-guest'), standardHeaders: true, legacyHeaders: false, handler: (_req, res) => { res.status(429).json(new ApiResponse(null, 'Too many checkout attempts', ['RATE_LIMITED'])); } });
+export const fastrrGuestClaimLimiter = rateLimit({ windowMs: 60_000, limit: relaxedLimit(60), store: store('fastrr-guest-claim'), standardHeaders: true, legacyHeaders: false, handler: (_req, res) => { res.status(429).json(new ApiResponse(null, 'Too many requests', ['RATE_LIMITED'])); } });
 export const generalLimiter = rateLimit({ windowMs: 60_000, limit: relaxedLimit(100), store: store('general'), standardHeaders: true, legacyHeaders: false, handler: (_req, res) => { res.status(429).json(new ApiResponse(null, 'Too many requests', ['RATE_LIMITED'])); } });
 
 

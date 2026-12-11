@@ -8,6 +8,7 @@ import type { ShippingMethod } from '@/lib/shipping';
 import { useCartStore } from '@/store/cartStore';
 import type { ApiEnvelope } from '@/types/api.types';
 import type { Address, CheckoutPaymentDto } from '@/types/order.types';
+import type { User } from '@/types/user.types';
 
 export interface CheckoutInput {
   shippingAddress: Address;
@@ -70,11 +71,20 @@ export interface FastrrCheckoutConfig {
   only?: boolean;
   hosted?: boolean;
   testDiscount?: boolean;
+  /** Signed-out shoppers can go straight into Fastrr and verify their phone there. */
+  guest?: boolean;
 }
 
-export const useFastrrCheckoutConfig = (userId: string | undefined, assisted: boolean) => useQuery({
-  queryKey: ['fastrr', 'checkout', userId],
-  enabled: Boolean(userId) && !assisted,
+/** A signed-out Fastrr checkout. Once the order is confirmed, the browser that started it is signed in once. */
+export interface FastrrGuestClaimResult extends FastrrCheckoutResult {
+  signedIn: boolean;
+  user?: User;
+  accessToken?: string;
+}
+
+export const useFastrrCheckoutConfig = (userId: string | undefined, assisted: boolean, ready = true) => useQuery({
+  queryKey: ['fastrr', 'checkout', userId ?? 'guest'],
+  enabled: ready && !assisted,
   queryFn: async (): Promise<FastrrCheckoutConfig> => (await api.get<ApiEnvelope<FastrrCheckoutConfig>>('/fastrr/checkout/config')).data.data,
   staleTime: 60_000,
   retry: false
@@ -90,6 +100,18 @@ export const useFastrrCheckout = () => useMutation({
     const { data } = await api.post<ApiEnvelope<FastrrCheckoutResult>>(quoted ? '/fastrr/checkout/session' : '/fastrr/checkout/hosted-session', {
       ...input, idempotencyKey: checkoutAttemptKey(fingerprint), expectedCartVersion: cart.version,
       couponCode: cart.coupon, meta: getMetaAttribution()
+    });
+    return data.data;
+  }
+});
+
+export const useFastrrGuestCheckout = () => useMutation({
+  mutationFn: async (input: { metaEventId?: string }): Promise<FastrrCheckoutResult> => {
+    await flushCartMutations();
+    const cart = useCartStore.getState();
+    const fingerprint = JSON.stringify(['fastrr-guest', cart.version, cart.items.map(item => [item.variantId, item.quantity]).sort()]);
+    const { data } = await api.post<ApiEnvelope<FastrrCheckoutResult>>('/fastrr/checkout/guest-session', {
+      ...input, idempotencyKey: checkoutAttemptKey(fingerprint), expectedCartVersion: cart.version, meta: getMetaAttribution()
     });
     return data.data;
   }

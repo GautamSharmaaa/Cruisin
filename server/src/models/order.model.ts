@@ -109,6 +109,10 @@ const orderSchema = new Schema(
     fastrrNextSyncAt: { type: Date, select: false },
     fastrrCartId: { type: Schema.Types.ObjectId, select: false },
     fastrrReview: { type: Boolean, default: undefined },
+    // Signed-out Fastrr checkout: the guest bag it came from and the hash of the browser's one-time sign-in claim.
+    fastrrGuestSessionId: { type: String, select: false },
+    fastrrGuestClaimHash: { type: String, select: false },
+    fastrrGuestClaimedAt: { type: Date, select: false },
     paymentStatus: { type: String, enum: ['pending', 'authorized', 'paid', 'failed', 'partially_paid', 'cod_pending', 'cod_collected', 'refunded', 'partially_refunded', 'cancelled'], default: 'pending', index: true },
     orderStatus: { type: String, enum: ['pending', 'placed', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned'], default: 'pending', index: true },
     fulfillmentStatus: { type: String, enum: ['unfulfilled', 'pending_logistics', 'ready_to_ship', 'partially_fulfilled', 'fulfilled', 'logistics_error', 'cancelled', 'returned'], default: 'unfulfilled', index: true },
@@ -159,6 +163,9 @@ const removePrivateMeta = (_document: unknown, result: Record<string, unknown>):
   delete result.fastrrToken;
   delete result.fastrrVariantIds;
   delete result.fastrrCartId;
+  delete result.fastrrGuestSessionId;
+  delete result.fastrrGuestClaimHash;
+  delete result.fastrrGuestClaimedAt;
   return result;
 };
 orderSchema.set('toJSON', { transform: removePrivateMeta });
@@ -174,6 +181,7 @@ orderSchema.index(
 );
 orderSchema.index({ stockReserved: 1, stockReservationExpiresAt: 1, paymentStatus: 1 });
 orderSchema.index({ fastrrNextSyncAt: 1 }, { sparse: true });
+orderSchema.index({ fastrrGuestSessionId: 1, createdAt: -1 }, { partialFilterExpression: { fastrrGuestSessionId: { $type: 'string' } } });
 
 orderSchema.index(
   { 'metaPurchase.pixelId': 1, 'metaPurchase.confirmedAt': 1 },

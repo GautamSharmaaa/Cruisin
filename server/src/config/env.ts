@@ -103,6 +103,8 @@ const envSchema = z.object({
   FASTRR_CHECKOUT_ONLY: envBoolean(false),
   FASTRR_TESTSRC_ENABLED: envBoolean(false),
   FASTRR_LOGIN_ENABLED: envBoolean(false),
+  // Signed-out shoppers verify once inside Fastrr and are signed in to Cruisin after the order.
+  FASTRR_GUEST_CHECKOUT_ENABLED: envBoolean(false),
   FASTRR_API_KEY: optionalSecret,
   FASTRR_API_SECRET: optionalSecret,
   FASTRR_WEBHOOK_TOKEN: z.preprocess(value => value === '' ? undefined : value, z.string().regex(/^[A-Za-z0-9_-]{43,128}$/).optional()),

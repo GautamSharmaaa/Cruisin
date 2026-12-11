@@ -37,6 +37,7 @@ import { isMetaPurchaseConfirmed } from '@cruisin/contracts/meta-commerce';
 import { FastrrCatalogService } from './fastrr-catalog.service.js';
 import { createFastrrCheckoutClient, type FastrrOrderDetails } from './fastrr-checkout-client.js';
 import { verifyFastrrOrder } from './fastrr-order-verification.js';
+import { fastrrCheckoutCustomer } from './fastrr-customer.service.js';
 
 type AddressInput = Record<string, unknown>;
 export type CheckoutInput = { shippingAddress: AddressInput; billingAddress: AddressInput; paymentMethod: PaymentMethod; paymentMode?: CheckoutPaymentMode; shippingMethod?: ShippingMethod; logisticsQuoteId?: string; couponCode?: string; expectedCartVersion?: number; idempotencyKey: string; metaEventId?: string; metaAttribution?: MetaOrderAttribution };
@@ -68,11 +69,18 @@ const isFastrrPilotCustomer = (userId: string): boolean =>
 export const fastrrCheckoutOnly = (): boolean => env.APP_ENV === 'production' && env.FASTRR_CHECKOUT_ONLY;
 export const fastrrTestDiscount = (userId: string): boolean => env.FASTRR_TESTSRC_ENABLED && isFastrrPilotCustomer(userId);
 
-export const canStartFastrrCheckout = (userId: string): boolean => Boolean(
+const fastrrConfigured = (): boolean => Boolean(
   env.APP_ENV === 'production' && env.FASTRR_CHECKOUT_ENABLED && env.FASTRR_CATALOG_ENABLED && env.FASTRR_SHIPMENT_OWNER !== 'unconfirmed' &&
-  env.FASTRR_API_KEY && env.FASTRR_API_SECRET && env.FASTRR_WEBHOOK_TOKEN && env.CLIENT_URL.startsWith('https://') &&
-  userId && (fastrrCheckoutOnly() || isFastrrPilotCustomer(userId))
+  env.FASTRR_API_KEY && env.FASTRR_API_SECRET && env.FASTRR_WEBHOOK_TOKEN && env.CLIENT_URL.startsWith('https://')
 );
+export const canStartFastrrCheckout = (userId: string): boolean =>
+  fastrrConfigured() && Boolean(userId) && (fastrrCheckoutOnly() || isFastrrPilotCustomer(userId));
+// Signed-out shoppers check out in Fastrr and verify their phone there, once.
+export const canStartFastrrGuestCheckout = (): boolean =>
+  fastrrConfigured() && fastrrCheckoutOnly() && env.FASTRR_GUEST_CHECKOUT_ENABLED && env.FASTRR_SHIPMENT_OWNER === 'fastrr';
+export const FASTRR_GUEST_COUPON_MESSAGE = 'Sign in to use a coupon at checkout';
+const fastrrGuestClaimWindowMs = 24 * 60 * 60_000;
+const claimHash = (claim: string): string => crypto.createHash('sha256').update(claim).digest('hex');
 
 const fastrrStatus = (order: { _id: unknown; paymentStatus: string; fastrrReview?: boolean | null; orderStatus: string }) => ({
   orderId: String(order._id),
@@ -81,6 +89,7 @@ const fastrrStatus = (order: { _id: unknown; paymentStatus: string; fastrrReview
     : order.orderStatus !== 'pending' ? 'confirmed' as const
     : 'pending' as const
 });
+type FastrrCheckoutState = ReturnType<typeof fastrrStatus>['state'];
 const fastrrSessionResponse = (order: Parameters<typeof fastrrStatus>[0] & {
   fastrrSessionExpiresAt?: Date | null;
   fastrrToken?: string | null;
@@ -493,11 +502,13 @@ const rememberCheckoutCustomer = async (userId: string, address: AddressInput): 
 
 type HostedFastrrInput = Pick<CheckoutInput, 'expectedCartVersion' | 'couponCode' | 'idempotencyKey' | 'metaEventId' | 'metaAttribution'>;
 
-const prepareCheckoutBag = async (userId: string, input: HostedFastrrInput) => {
-  const cart = await recordPerformanceStage('cart.load', () => CartModel.findOne({ user: userId }).lean());
+const prepareCheckoutBag = async (userId: string, input: HostedFastrrInput, guestSessionId?: string) => {
+  const cart = await recordPerformanceStage('cart.load', () => CartModel.findOne(guestSessionId ? { sessionId: guestSessionId, user: null } : { user: userId }).lean());
   if (!cart?.items.length) throw new ApiError(400, 'Cart is empty');
   enforceCartVersion(cart, input.expectedCartVersion);
   const requestedCouponCode = (input.couponCode ?? cart.couponCode)?.toUpperCase();
+  // Coupon limits are per customer, and a signed-out shopper is not known until Fastrr verifies them.
+  if (guestSessionId && requestedCouponCode) throw new ApiError(409, FASTRR_GUEST_COUPON_MESSAGE);
   const [pricedCart, coupon, settings] = await Promise.all([
     recordPerformanceStage('product.load', () => priceCart(cart)),
     requestedCouponCode ? recordPerformanceStage('coupon.load', () => CouponModel.findOne({ code: requestedCouponCode, isActive: true })) : Promise.resolve(null),
@@ -584,13 +595,17 @@ const resumeFastrrAttempt = (order: Parameters<typeof fastrrSessionResponse>[0] 
   return fastrrSessionResponse(order);
 };
 
-const activeFastrrCheckout = (userId: string) => OrderModel.findOne({
-  user: userId, paymentProvider: 'fastrr', orderStatus: 'pending',
+const openFastrrCheckout = (owner: { user: string } | { fastrrGuestSessionId: string }) => OrderModel.findOne({
+  ...owner, paymentProvider: 'fastrr', orderStatus: 'pending',
   paymentStatus: { $in: ['pending', 'authorized'] }, stockReserved: true
-}).select(fastrrPrivateFields).sort({ createdAt: -1 });
+}).select(fastrrPrivateFields + ' +fastrrGuestClaimHash').sort({ createdAt: -1 });
+const activeFastrrCheckout = (userId: string) => openFastrrCheckout({ user: userId });
+const activeGuestFastrrCheckout = (sessionId: string) => openFastrrCheckout({ fastrrGuestSessionId: sessionId });
+type OpenFastrrCheckout = NonNullable<Awaited<ReturnType<typeof activeFastrrCheckout>>>;
+type FastrrSessionItems = Parameters<ReturnType<typeof createFastrrCheckoutClient>['createSession']>[0]['items'];
 
 const resumeHostedFastrrCheckout = (
-  order: NonNullable<Awaited<ReturnType<typeof activeFastrrCheckout>>>,
+  order: OpenFastrrCheckout,
   cart: { _id: unknown; version?: number | null }
 ) => {
   const response = fastrrSessionResponse(order);
@@ -600,7 +615,7 @@ const resumeHostedFastrrCheckout = (
 };
 
 const isExpiredUnpaidFastrrSession = (
-  order: NonNullable<Awaited<ReturnType<typeof activeFastrrCheckout>>>,
+  order: OpenFastrrCheckout,
   details: FastrrOrderDetails,
   now: Date
 ): boolean => Boolean(order.fastrrSessionExpiresAt && order.fastrrSessionExpiresAt <= now &&
@@ -792,24 +807,13 @@ export const OrderService = {
         enforceCartVersion(cart, input.expectedCartVersion);
         const pending = await activeFastrrCheckout(userId);
         if (pending) {
-          if (pending.paymentStatus === 'pending' && !pending.fastrrReview && pending.fastrrOrderId &&
-              pending.fastrrSessionExpiresAt && pending.fastrrSessionExpiresAt <= new Date()) {
-            const details = await fastrrClient().fetchOrder(pending.fastrrOrderId);
-            if (isExpiredUnpaidFastrrSession(pending, details, new Date())) {
-              const released = await releaseActiveReservation(String(pending._id), 'cancelled', 'Fastrr confirmed no payment after checkout expired');
-              if (!released || (await activeFastrrCheckout(userId))) return resumeHostedFastrrCheckout(pending, cart);
-            } else {
-              await this.finalizeFastrr(String(pending._id), details);
-              return { orderId: String(pending._id), state: 'pending' as const };
-            }
-          } else {
-            return resumeHostedFastrrCheckout(pending, cart);
-          }
+          const resumed = await this.resumeOpenFastrrCheckout(pending, cart, () => activeFastrrCheckout(userId));
+          if (resumed) return resumed;
         }
       }
     }
 
-    const client = fastrrClient();
+    fastrrClient();
     const cod = quoted?.paymentMode === 'cod';
     if (hosted && env.FASTRR_SHIPMENT_OWNER !== 'fastrr') throw new ApiError(404, 'Hosted Fastrr delivery is unavailable');
     const bag = quoted ? await prepareCheckout(userId, quoted, cod ? 'cod' : 'prepaid')
@@ -867,6 +871,138 @@ export const OrderService = {
       }
       throw error;
     }
+    return await this.openFastrrSession(orderId, providerItems, appliedDiscount, couponCode);
+  },
+
+  /** Keeps an open checkout usable, or settles it with Fastrr once its session has expired. */
+  async resumeOpenFastrrCheckout(
+    pending: OpenFastrrCheckout,
+    cart: { _id: unknown; version?: number | null },
+    findActive: () => Promise<OpenFastrrCheckout | null>
+  ) {
+    const fastrrOrderId = pending.fastrrOrderId;
+    const expired = pending.paymentStatus === 'pending' && !pending.fastrrReview &&
+      Boolean(pending.fastrrSessionExpiresAt && pending.fastrrSessionExpiresAt <= new Date());
+    if (!fastrrOrderId || !expired) return resumeHostedFastrrCheckout(pending, cart);
+    const details = await fastrrClient().fetchOrder(fastrrOrderId);
+    if (!isExpiredUnpaidFastrrSession(pending, details, new Date())) {
+      await this.finalizeFastrr(String(pending._id), details);
+      return { orderId: String(pending._id), state: 'pending' as const };
+    }
+    const released = await releaseActiveReservation(String(pending._id), 'cancelled', 'Fastrr confirmed no payment after checkout expired');
+    if (!released || (await findActive())) return resumeHostedFastrrCheckout(pending, cart);
+    return undefined;
+  },
+
+  /**
+   * Opens Fastrr for a signed-out shopper, who verifies their phone once inside Fastrr. The browser gets a
+   * one-time claim, kept in an httpOnly cookie, that signs it in after Fastrr confirms the order.
+   */
+  async startFastrrGuest(sessionId: string, claim: string | undefined, input: HostedFastrrInput): Promise<{
+    orderId: string; state: FastrrCheckoutState; token?: string; claim?: string;
+  }> {
+    if (!canStartFastrrGuestCheckout()) throw new ApiError(404, 'Fastrr checkout is unavailable');
+    if (input.couponCode) throw new ApiError(409, FASTRR_GUEST_COUPON_MESSAGE);
+    const heldClaim = claim ? claimHash(claim) : undefined;
+    const ownedByThisBrowser = (order: { fastrrGuestClaimHash?: string | null }): boolean =>
+      Boolean(heldClaim && order.fastrrGuestClaimHash === heldClaim);
+    const hostedHash = crypto.createHash('sha256').update(JSON.stringify({ source: 'fastrr-guest', cart: input.expectedCartVersion })).digest('hex');
+    const busy = 'This bag is already in checkout. Finish it there or try again in a few minutes.';
+
+    const existing = await OrderModel.findOne({ fastrrGuestSessionId: sessionId, checkoutIdempotencyKey: input.idempotencyKey })
+      .select(fastrrPrivateFields + ' +fastrrGuestClaimHash');
+    if (existing) {
+      if (!ownedByThisBrowser(existing)) throw new ApiError(409, busy);
+      if (existing.checkoutRequestHash !== hostedHash) throw new ApiError(409, 'Your bag changed. Check the previous checkout before starting another.');
+      return fastrrSessionResponse(existing);
+    }
+    const cart = await CartModel.findOne({ sessionId, user: null }).select('version couponCode');
+    if (!cart) throw new ApiError(400, 'Cart is empty');
+    if (cart.couponCode) throw new ApiError(409, FASTRR_GUEST_COUPON_MESSAGE);
+    enforceCartVersion(cart, input.expectedCartVersion);
+    const pending = await activeGuestFastrrCheckout(sessionId);
+    if (pending) {
+      // Only the browser that opened a checkout can reopen it or receive its token.
+      if (!ownedByThisBrowser(pending)) throw new ApiError(409, busy);
+      const resumed = await this.resumeOpenFastrrCheckout(pending, cart, () => activeGuestFastrrCheckout(sessionId));
+      if (resumed) return resumed;
+    }
+
+    fastrrClient();
+    const bag = await prepareCheckoutBag('', input, sessionId);
+    const { items, subtotal, bundleDiscount, bundleSaving, discount } = bag;
+    const total = money(subtotal - discount);
+    if (total <= 0) throw new ApiError(400, 'This order is unavailable for the selected checkout method');
+    const variantIds = await FastrrCatalogService.checkoutVariantIds(items.map(item => String(item.variant)));
+    const providerItems = items.map((item, i) => ({ variantId: variantIds[i]!, quantity: item.quantity }));
+    const orderId = new Types.ObjectId();
+    const newClaim = crypto.randomBytes(32).toString('base64url');
+    try {
+      await withMongoTransaction(async session => {
+        // One open checkout per guest bag, serialized on the bag itself.
+        const locked = await CartModel.updateOne(
+          { _id: bag.cart._id, sessionId, user: null, ...cartVersionFilter(bag.cart.version ?? 0) },
+          { $inc: { checkoutFence: 1 } }, sessionOptions(session)
+        );
+        if (!locked.matchedCount) throw new ApiError(409, 'Your bag changed while checkout was being prepared');
+        const open = OrderModel.exists({
+          fastrrGuestSessionId: sessionId, paymentProvider: 'fastrr', orderStatus: 'pending',
+          paymentStatus: { $in: ['pending', 'authorized'] }, stockReserved: true
+        });
+        if (session) open.session(session);
+        if (await open) throw new ApiError(409, busy);
+        await reserveInventory(items, session, String(orderId));
+        await createOrderRecord({
+          _id: orderId, orderNumber: orderNumber(), items,
+          fastrrGuestSessionId: sessionId, fastrrGuestClaimHash: claimHash(newClaim),
+          checkoutIdempotencyKey: input.idempotencyKey, checkoutRequestHash: hostedHash, fastrrHostedDelivery: true,
+          checkoutCartVersion: bag.cart.version ?? 0, fastrrCartId: bag.cart._id, fastrrVariantIds: variantIds,
+          fastrrNextSyncAt: new Date(Date.now() + fastrrGraceMs),
+          metaCheckoutEventId: input.metaEventId, metaAttribution: input.metaAttribution,
+          shippingMethod: 'standard', stockReserved: true, paymentProvider: 'fastrr', paymentMethod: 'fastrr', paymentMode: 'online',
+          subtotal, discount, couponDiscount: 0, bundleDiscount, bundleDiscountLabel: bundleSaving.label,
+          tax: includedGstAmount(subtotal - discount), shipping: 0, codFee: 0, total, amountPaid: 0, amountDue: total,
+          timeline: [{ status: 'pending', timestamp: new Date(), note: 'Waiting for Fastrr checkout (signed out)' }]
+        }, session);
+        return true;
+      });
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      if (await OrderModel.exists({ fastrrGuestSessionId: sessionId, checkoutIdempotencyKey: input.idempotencyKey })) {
+        throw new ApiError(409, busy);
+      }
+      throw error;
+    }
+    return { ...await this.openFastrrSession(orderId, providerItems, discount), claim: newClaim };
+  },
+
+  /**
+   * Status of a signed-out Fastrr checkout for the browser holding its claim. Once Fastrr has confirmed the
+   * order and linked it to the phone it verified, the customer ID is returned once so that browser can sign in.
+   */
+  async claimFastrrGuest(orderId: string, claim: string): Promise<{ orderId: string; state: FastrrCheckoutState; customerId?: string }> {
+    const order = await OrderModel.findOne({ _id: orderId, paymentProvider: 'fastrr', fastrrGuestClaimHash: claimHash(claim) })
+      .select('+fastrrGuestClaimedAt');
+    if (!order) throw new ApiError(404, 'Checkout not found');
+    const status = fastrrStatus(order);
+    if (status.state === 'pending') {
+      await OrderModel.updateOne({
+        _id: order._id, fastrrOrderId: { $exists: true }, orderStatus: 'pending', paymentStatus: 'pending',
+        fastrrReview: { $ne: true }, updatedAt: { $lt: new Date(Date.now() - 20_000) }
+      }, { $min: { fastrrNextSyncAt: new Date() } });
+    }
+    const createdAt = order.get('createdAt') as Date | undefined;
+    if (status.state !== 'confirmed' || !order.user || order.fastrrGuestClaimedAt ||
+        !createdAt || createdAt.getTime() < Date.now() - fastrrGuestClaimWindowMs) return status;
+    const claimed = await OrderModel.updateOne(
+      { _id: order._id, user: order.user, fastrrGuestClaimedAt: { $exists: false } },
+      { $set: { fastrrGuestClaimedAt: new Date() } }
+    );
+    return claimed.modifiedCount ? { ...status, customerId: String(order.user) } : status;
+  },
+
+  async openFastrrSession(orderId: Types.ObjectId, providerItems: FastrrSessionItems, appliedDiscount: number, couponCode?: string) {
+    const client = fastrrClient();
     const redirect = new URL('/checkout/fastrr', env.CLIENT_URL);
     redirect.searchParams.set('order', String(orderId));
     try {
@@ -979,10 +1115,18 @@ export const OrderService = {
       const order = await OrderModel.findOne({
         _id: orderId, fastrrOrderId: details.order_id, paymentProvider: 'fastrr',
         paymentStatus: 'pending', orderStatus: 'pending', stockReserved: true, fastrrReview: { $ne: true }
-      }).select(fastrrPrivateFields + ' +metaAttribution').session(session ?? null);
+      }).select(fastrrPrivateFields + ' +metaAttribution +fastrrGuestSessionId').session(session ?? null);
       if (!order) return { state: 'none' as const };
       const verified = verifyFastrrOrder(order, details);
       if (verified.state === 'review' || verified.state === 'pending') return verified;
+      const guestSessionId = !order.user ? order.fastrrGuestSessionId ?? undefined : undefined;
+      if (guestSessionId) {
+        // A signed-out order belongs to the phone Fastrr verified. When that phone cannot be matched to one
+        // customer safely, the order still ships and only an admin sees it.
+        const customerId = await fastrrCheckoutCustomer(details.phone, session);
+        if (customerId) order.set('user', customerId);
+        else order.timeline.push({ status: 'pending', timestamp: new Date(), note: 'Not linked to a customer account: check the Fastrr phone' });
+      }
 
       const cod = verified.state === 'cod';
       if (order.fastrrHostedDelivery) {
@@ -1017,7 +1161,10 @@ export const OrderService = {
       await order.save(sessionOptions(session));
       await confirmCouponRedemption(orderId, session);
       if (order.fastrrCartId) {
-        await CartModel.deleteOne({ _id: order.fastrrCartId, user: order.user, ...cartVersionFilter(order.checkoutCartVersion ?? 0) }, sessionOptions(session));
+        await CartModel.deleteOne({
+          _id: order.fastrrCartId, ...(guestSessionId ? { sessionId: guestSessionId, user: null } : { user: order.user }),
+          ...cartVersionFilter(order.checkoutCartVersion ?? 0)
+        }, sessionOptions(session));
       }
       await LogisticsJobService.enqueue('order_created', { orderId }, `order-created:${orderId}`, 8, { session });
       return { state: 'finalized' as const };

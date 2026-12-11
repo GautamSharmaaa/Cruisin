@@ -1,0 +1,192 @@
+import mongoose, { Types } from 'mongoose';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthProviderModel } from '../models/auth-provider.model.js';
+import { CartModel } from '../models/cart.model.js';
+import { FastrrCatalogIdModel } from '../models/fastrr-catalog-id.model.js';
+import { LogisticsJobModel } from '../models/logistics-job.model.js';
+import { OrderModel } from '../models/order.model.js';
+import { ProductModel } from '../models/product.model.js';
+import { SiteSettingsModel } from '../models/site-settings.model.js';
+import { UserModel } from '../models/user.model.js';
+import type { FastrrOrderDetails } from './fastrr-checkout-client.js';
+
+const provider = vi.hoisted(() => ({ fetchOrder: vi.fn(), createSession: vi.fn() }));
+vi.mock('./fastrr-checkout-client.js', async importOriginal => {
+  const original = await importOriginal<typeof import('./fastrr-checkout-client.js')>();
+  return { ...original, createFastrrCheckoutClient: () => provider };
+});
+
+Object.assign(process.env, {
+  APP_ENV: 'development',
+  RAZORPAY_KEY_ID: 'rzp_test_fastrr', RAZORPAY_KEY_SECRET: 'test',
+  JWT_ACCESS_SECRET: 'a'.repeat(32), JWT_REFRESH_SECRET: 'b'.repeat(32), SENDGRID_API_KEY: 'test',
+  FASTRR_WEBHOOK_TOKEN: 'W'.repeat(43)
+});
+
+const providerAddress = { first_name: 'Guest', last_name: 'Buyer', phone: '9876500001', line1: 'Test street', city: 'New Delhi', state: 'Delhi', country: 'India', pincode: '110001' };
+const sessions: string[] = [];
+const phones: string[] = [];
+const products: Types.ObjectId[] = [];
+const variants: string[] = [];
+let OrderService: typeof import('./order.service.js').OrderService;
+let fastrrVerifiedPhone: typeof import('./fastrr-customer.service.js').fastrrVerifiedPhone;
+let settings: typeof import('../config/env.js').env;
+let original: Record<string, unknown>;
+
+beforeAll(async () => {
+  const { env } = await import('../config/env.js');
+  settings = env;
+  original = { ...env };
+  ({ OrderService } = await import('./order.service.js'));
+  ({ fastrrVerifiedPhone } = await import('./fastrr-customer.service.js'));
+  await mongoose.connect(process.env.MONGODB_URI!);
+  await Promise.all([OrderModel.init(), CartModel.init(), LogisticsJobModel.init(), ProductModel.init(), FastrrCatalogIdModel.init(), UserModel.init()]);
+});
+
+beforeEach(() => {
+  provider.fetchOrder.mockReset();
+  provider.createSession.mockReset();
+  // Transport is mocked. Synthetic credentials are supplied after isolation validation.
+  Object.assign(settings, {
+    APP_ENV: 'production', FASTRR_CATALOG_ENABLED: true, FASTRR_CHECKOUT_ENABLED: true, FASTRR_CHECKOUT_ONLY: true,
+    FASTRR_GUEST_CHECKOUT_ENABLED: true, FASTRR_SHIPMENT_OWNER: 'fastrr', CLIENT_URL: 'https://cruisin.example',
+    FASTRR_API_KEY: 'test', FASTRR_API_SECRET: 'test', FASTRR_TESTSRC_ENABLED: false
+  });
+  vi.spyOn(SiteSettingsModel, 'findOne').mockReturnValue({ select: () => ({ lean: async () => ({ standardShippingRate: 0 }) }) } as never);
+});
+
+afterAll(async () => {
+  Object.assign(settings, original);
+  vi.restoreAllMocks();
+  if (mongoose.connection.readyState !== 1) return;
+  const users = await UserModel.find({ phone: { $in: phones } }).select('_id').lean();
+  const userIds = users.map(user => user._id);
+  const orders = await OrderModel.find({ fastrrGuestSessionId: { $in: sessions } }).select('_id').lean();
+  const orderIds = orders.map(order => String(order._id));
+  await Promise.all([
+    OrderModel.deleteMany({ fastrrGuestSessionId: { $in: sessions } }),
+    CartModel.deleteMany({ $or: [{ sessionId: { $in: sessions } }, { user: { $in: userIds } }] }),
+    UserModel.deleteMany({ _id: { $in: userIds } }),
+    AuthProviderModel.deleteMany({ providerPhone: { $in: phones } }),
+    ProductModel.deleteMany({ _id: { $in: products } }),
+    FastrrCatalogIdModel.deleteMany({ _id: { $in: variants.map(variant => 'variant:' + variant) } }),
+    LogisticsJobModel.deleteMany({ dedupeKey: { $in: orderIds.map(id => 'order-created:' + id) } })
+  ]);
+  await mongoose.disconnect();
+});
+
+async function guestBag() {
+  const sessionId = 'guest-' + new Types.ObjectId().toString();
+  sessions.push(sessionId);
+  const variant = new Types.ObjectId();
+  const product = await ProductModel.create({
+    title: 'Guest checkout product', slug: 'guest-checkout-' + variant,
+    description: 'Test', richDescription: 'Test', category: new Types.ObjectId(), basePrice: 1999,
+    variants: [{ _id: variant, sku: 'GUEST-' + variant, size: 'M', color: 'Black', colorHex: '#000000', price: 1999, stock: 5 }]
+  });
+  products.push(product._id);
+  variants.push(String(variant));
+  await CartModel.create({ sessionId, version: 2, expiresAt: new Date(Date.now() + 60_000), items: [{ product: product._id, variant, price: 1999, quantity: 1 }] });
+  const fastrrOrderId = new Types.ObjectId().toString();
+  provider.createSession.mockResolvedValue({ token: 'guest-token', expires_at: new Date(Date.now() + 600_000).toISOString(), data: { order_id: fastrrOrderId } });
+  return { sessionId, fastrrOrderId };
+}
+
+const codDetails = (fastrrOrderId: string, phone: string, variantId: string): FastrrOrderDetails => ({
+  order_id: fastrrOrderId, status: 'SUCCESS', payment_type: 'CASH_ON_DELIVERY', payment_status: 'Pending',
+  shipping_plan: 'Standard', shipping_charges: 0, cod_charges: 0, subtotal_price: 1999, total_discount: 0,
+  total_amount_payable: 1999, phone, cart_data: { items: [{ variant_id: variantId, quantity: 1 }] },
+  shipping_address: { ...providerAddress, phone }, billing_address: { ...providerAddress, phone }, payments: []
+});
+
+async function placeGuestOrder(phone: string) {
+  const { sessionId, fastrrOrderId } = await guestBag();
+  const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'guest-' + sessionId, expectedCartVersion: 2 });
+  const order = await OrderModel.findById(started.orderId).select('+fastrrVariantIds').lean();
+  await OrderService.finalizeFastrr(started.orderId, codDetails(fastrrOrderId, phone, String(order?.fastrrVariantIds?.[0])));
+  return { sessionId, started };
+}
+
+describe('signed-out Fastrr checkout', () => {
+  it('reads the phone Fastrr verified', () => {
+    expect(fastrrVerifiedPhone('9876543210')).toBe('+919876543210');
+    expect(fastrrVerifiedPhone('+91 98765 43210')).toBe('+919876543210');
+    expect(fastrrVerifiedPhone('919876543210')).toBe('+919876543210');
+    expect(fastrrVerifiedPhone('12345')).toBeUndefined();
+    expect(fastrrVerifiedPhone(undefined)).toBeUndefined();
+  });
+
+  it('opens Fastrr for a guest bag, keeps it to that browser and signs it in once after the order', async () => {
+    const phone = '9876500001';
+    phones.push('+91' + phone);
+    const { sessionId, fastrrOrderId } = await guestBag();
+    const input = { idempotencyKey: 'guest-attempt-' + sessionId, expectedCartVersion: 2 };
+    await expect(OrderService.startFastrrGuest(sessionId, undefined, { ...input, couponCode: 'SAVE10' })).rejects.toMatchObject({ statusCode: 409 });
+
+    const started = await OrderService.startFastrrGuest(sessionId, undefined, input);
+    expect(started).toMatchObject({ state: 'pending', token: 'guest-token', claim: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) });
+    const claim = started.claim!;
+    const stored = await OrderModel.findById(started.orderId).select('+fastrrGuestClaimHash +fastrrGuestSessionId +fastrrVariantIds').lean();
+    expect(stored?.user).toBeUndefined();
+    expect(stored?.fastrrGuestSessionId).toBe(sessionId);
+    expect(stored?.fastrrGuestClaimHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(stored?.fastrrGuestClaimHash).not.toContain(claim);
+
+    // The same browser reopens its checkout; another browser with the same bag ID cannot.
+    await expect(OrderService.startFastrrGuest(sessionId, claim, input)).resolves.toMatchObject({ orderId: started.orderId, token: 'guest-token' });
+    await expect(OrderService.startFastrrGuest(sessionId, claim, { ...input, idempotencyKey: 'second-' + sessionId })).resolves.toMatchObject({ orderId: started.orderId });
+    await expect(OrderService.startFastrrGuest(sessionId, undefined, input)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(OrderService.startFastrrGuest(sessionId, 'x'.repeat(43), { ...input, idempotencyKey: 'other-' + sessionId })).rejects.toMatchObject({ statusCode: 409 });
+    expect(provider.createSession).toHaveBeenCalledTimes(1);
+
+    await expect(OrderService.claimFastrrGuest(started.orderId, claim)).resolves.toEqual({ orderId: started.orderId, state: 'pending' });
+    await OrderService.finalizeFastrr(started.orderId, codDetails(fastrrOrderId, phone, String(stored?.fastrrVariantIds?.[0])));
+
+    const customer = await UserModel.findOne({ phone: '+91' + phone }).lean();
+    expect(customer).toMatchObject({ role: 'customer', status: 'active', phoneVerifiedAt: expect.any(Date) });
+    const order = await OrderModel.findById(started.orderId).lean();
+    expect(order).toMatchObject({ orderStatus: 'placed', paymentStatus: 'cod_pending', user: customer?._id });
+    expect(await CartModel.exists({ sessionId })).toBeNull();
+
+    await expect(OrderService.claimFastrrGuest(started.orderId, 'y'.repeat(43))).rejects.toMatchObject({ statusCode: 404 });
+    await expect(OrderService.claimFastrrGuest(started.orderId, claim)).resolves.toEqual({
+      orderId: started.orderId, state: 'confirmed', customerId: String(customer?._id)
+    });
+    // The claim signs a browser in once.
+    await expect(OrderService.claimFastrrGuest(started.orderId, claim)).resolves.toEqual({ orderId: started.orderId, state: 'confirmed' });
+  });
+
+  it('links a signed-out order to the existing customer who owns the verified phone', async () => {
+    const phone = '9876500002';
+    phones.push('+91' + phone);
+    const existing = await UserModel.create({
+      name: 'Existing Customer', email: 'existing-' + phone + '@example.test', phone: '+91' + phone,
+      phoneVerifiedAt: new Date(), isVerified: true, status: 'active', passwordHash: 'x'.repeat(60)
+    });
+    const { started } = await placeGuestOrder(phone);
+    expect(await OrderModel.findById(started.orderId).lean()).toMatchObject({ user: existing._id, orderStatus: 'placed' });
+    await expect(OrderService.claimFastrrGuest(started.orderId, started.claim!)).resolves.toMatchObject({ customerId: String(existing._id) });
+  });
+
+  it('ships an order whose phone belongs to staff without linking or signing in that account', async () => {
+    const phone = '9876500003';
+    phones.push('+91' + phone);
+    const staff = await UserModel.create({
+      name: 'Staff', email: 'staff-' + phone + '@example.test', phone: '+91' + phone, role: 'admin',
+      phoneVerifiedAt: new Date(), isVerified: true, status: 'active', passwordHash: 'x'.repeat(60)
+    });
+    const { started } = await placeGuestOrder(phone);
+    const order = await OrderModel.findById(started.orderId).lean();
+    expect(order).toMatchObject({ orderStatus: 'placed' });
+    expect(order?.user).toBeUndefined();
+    expect(String(order?.user)).not.toBe(String(staff._id));
+    await expect(OrderService.claimFastrrGuest(started.orderId, started.claim!)).resolves.toEqual({ orderId: started.orderId, state: 'confirmed' });
+  });
+
+  it('stays off unless signed-out checkout is switched on', async () => {
+    Object.assign(settings, { FASTRR_GUEST_CHECKOUT_ENABLED: false });
+    const { sessionId } = await guestBag();
+    await expect(OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'off-' + sessionId, expectedCartVersion: 2 }))
+      .rejects.toMatchObject({ statusCode: 404 });
+  });
+});
