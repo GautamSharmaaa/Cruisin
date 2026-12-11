@@ -23,6 +23,8 @@ fastrrCheckoutRouter.get('/config', optionalSession, (req, res) => {
   res.set('Cache-Control', 'private, no-store').json(new ApiResponse({
     enabled,
     only: !req.user?.assisted && fastrrCheckoutOnly(),
+    // Fastrr collects the delivery address itself, so every checkout entry can skip Cruisin's address form.
+    hosted: enabled && env.FASTRR_SHIPMENT_OWNER === 'fastrr',
     testDiscount: enabled && fastrrTestDiscount(userId)
   }, 'Checkout availability loaded'));
 });

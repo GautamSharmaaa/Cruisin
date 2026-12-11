@@ -154,7 +154,7 @@ for (const width of [1280, 390]) {
     await page.route('**/api/v1/**', route => {
       const path = new URL(route.request().url()).pathname;
       const reply = (data: unknown) => route.fulfill({ status: 200, json: envelope(data) });
-      if (path.endsWith('/fastrr/checkout/config')) return reply({ enabled: true, only: false, testDiscount: true });
+      if (path.endsWith('/fastrr/checkout/config')) return reply({ enabled: true, only: false, hosted: true, testDiscount: true });
       if (path.endsWith('/auth/addresses')) return reply([]);
       if (path.endsWith('/logistics/quotes')) throw new Error('Fastrr owns the delivery quote');
       if (path.endsWith('/cart/merge')) return reply({
@@ -176,6 +176,41 @@ for (const width of [1280, 390]) {
     expect(sessions[0]).not.toHaveProperty('shippingAddress');
     expect(sessions[0]).not.toHaveProperty('logisticsQuoteId');
   });
+
+  for (const hosted of [true, false]) {
+    test(`Direct checkout visit ${hosted ? 'opens Fastrr without' : 'keeps'} the address form at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await seedCart(page, true);
+      const sessions: unknown[] = [];
+      await page.route('https://checkout-ui.shiprocket.com/assets/js/channels/shopify.js', route => route.fulfill({
+        contentType: 'application/javascript',
+        body: "window.HeadlessCheckout = { addToCart() { document.body.append('Fastrr checkout opened'); } };"
+      }));
+      await page.route('**/api/v1/**', route => {
+        const path = new URL(route.request().url()).pathname;
+        const reply = (data: unknown) => route.fulfill({ status: 200, json: envelope(data) });
+        if (path.endsWith('/fastrr/checkout/config')) return reply({ enabled: true, only: true, hosted, testDiscount: false });
+        if (path.endsWith('/cart/merge')) return reply({
+          items: [{ product: product.id, variant: product.variants[0].id, quantity: 1, price: 1000 }]
+        });
+        if (path.endsWith('/fastrr/checkout/hosted-session')) {
+          sessions.push(route.request().postDataJSON());
+          return reply({ orderId: 'test-order', state: 'pending', token: 'test-session' });
+        }
+        return apiRoute(route, null);
+      });
+      await page.goto('/checkout');
+      if (hosted) {
+        await expect(page.getByText('Fastrr checkout opened')).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Delivery', exact: true })).toHaveCount(0);
+        expect(sessions).toHaveLength(1);
+        expect(sessions[0]).not.toHaveProperty('shippingAddress');
+      } else {
+        await expect(page.getByRole('heading', { name: 'Delivery', exact: true })).toBeVisible();
+        expect(sessions).toHaveLength(0);
+      }
+    });
+  }
 
   test(`Bag opens Shiprocket phone sign-in at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });

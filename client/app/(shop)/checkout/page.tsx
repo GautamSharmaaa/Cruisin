@@ -66,7 +66,7 @@ export default function CheckoutPage(): ReactNode {
   const fastrrConfig = useQuery({
     queryKey: ['fastrr', 'checkout', user?.id],
     enabled: Boolean(user) && !assisted,
-    queryFn: async () => (await api.get<ApiEnvelope<{ enabled: boolean; only?: boolean; testDiscount?: boolean }>>('/fastrr/checkout/config')).data.data,
+    queryFn: async () => (await api.get<ApiEnvelope<{ enabled: boolean; only?: boolean; hosted?: boolean; testDiscount?: boolean }>>('/fastrr/checkout/config')).data.data,
     retry: false
   });
   const marketingConsent = useMarketingConsentId();
@@ -115,7 +115,16 @@ export default function CheckoutPage(): ReactNode {
   const [openingFastrr, setOpeningFastrr] = useState(false);
   const fastrrOpening = useRef(false);
   const useFastrrPayment = fastrrEnabled || fastrrOnly;
-  const directFastrr = entry === 'bag' && useFastrrPayment;
+  // When Fastrr collects the address, every entry (Bag, Buy Now, direct visit) skips Cruisin's address form.
+  // Otherwise the form stays, because Fastrr then needs Cruisin's quoted address and delivery charge.
+  const directFastrr = fastrrEnabled && fastrrConfig.data?.hosted === true;
+  useEffect(() => {
+    // Warm the SDK while auth and the bag finish syncing. The checkout CSP only applies to a /checkout document.
+    if (!directFastrr || !fastrrEnabled || window.location.pathname !== ROUTES.checkout) return;
+    const navigation = performance.getEntriesByType('navigation')[0];
+    if (navigation && new URL(navigation.name).pathname !== ROUTES.checkout) return;
+    loadFastrr().catch(() => undefined);
+  }, [directFastrr, fastrrEnabled]);
   const applyAddress = (address: AddressBookEntry, confirm = false): void => {
     setSelectedAddressId(address._id);
     setValue('fullName', address.fullName);
@@ -294,7 +303,7 @@ export default function CheckoutPage(): ReactNode {
   const submitCheckout = useFastrrPayment ? (event: MouseEvent<HTMLButtonElement>) => startFastrr(event.nativeEvent) : handleSubmit(onSubmit);
   const submitting = checkout.isPending || openingFastrr;
   const savings = payableDiscount;
-  if (entry === undefined || (entry === 'bag' && !assisted && fastrrConfig.isPending)) {
+  if (entry === undefined || (!assisted && fastrrConfig.isPending)) {
     return <main className="px-6 py-32 text-center" aria-busy="true">Preparing checkout…</main>;
   }
   if (directFastrr) {
