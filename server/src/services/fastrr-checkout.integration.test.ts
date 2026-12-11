@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { OrderModel } from '../models/order.model.js';
 import { CartModel } from '../models/cart.model.js';
 import { LogisticsJobModel } from '../models/logistics-job.model.js';
+import { LogisticsQuoteModel } from '../models/logistics-quote.model.js';
 import { FastrrCatalogIdModel } from '../models/fastrr-catalog-id.model.js';
 import { ProductModel } from '../models/product.model.js';
 import { SiteSettingsModel } from '../models/site-settings.model.js';
@@ -18,8 +19,10 @@ vi.mock('./fastrr-checkout-client.js', async importOriginal => {
 });
 
 const token = 'W'.repeat(43);
+// Logistics stays on (mock Shiprocket) so quoted Fastrr starts need a real Cruisin
+// delivery quote here exactly as they do in CI and production.
 Object.assign(process.env, {
-  APP_ENV: 'development', REDIS_URL: 'redis://127.0.0.1:6379',
+  APP_ENV: 'development', REDIS_URL: 'redis://127.0.0.1:6379', SHIPROCKET_ENABLED: 'true',
   RAZORPAY_KEY_ID: 'rzp_test_fastrr', RAZORPAY_KEY_SECRET: 'test',
   JWT_ACCESS_SECRET: 'a'.repeat(32), JWT_REFRESH_SECRET: 'b'.repeat(32), SENDGRID_API_KEY: 'test',
   FASTRR_WEBHOOK_TOKEN: token
@@ -31,6 +34,7 @@ const orderIds: string[] = [];
 const address = { fullName: 'Test Buyer', phone: '9876543210', line1: 'Test street', city: 'New Delhi', state: 'Delhi', country: 'India', postalCode: '110001' };
 const providerAddress = { first_name: 'Test', last_name: 'Buyer', phone: '9876543210', line1: 'Test street', city: 'New Delhi', state: 'Delhi', country: 'India', pincode: '110001' };
 let OrderService: typeof import('./order.service.js').OrderService;
+let LogisticsQuoteService: typeof import('./logistics/logistics-quote.service.js').LogisticsQuoteService;
 let settings: typeof import('../config/env.js').env;
 
 beforeAll(async () => {
@@ -41,6 +45,7 @@ beforeAll(async () => {
   const { fastrrWebhookRouter } = await import('../routes/v1/fastrr-checkout.routes.js');
   const { errorHandler } = await import('../middleware/error.middleware.js');
   ({ OrderService } = await import('./order.service.js'));
+  ({ LogisticsQuoteService } = await import('./logistics/logistics-quote.service.js'));
   app.use(express.json());
   app.use('/webhook', fastrrWebhookRouter);
   app.use(errorHandler);
@@ -112,8 +117,15 @@ describe('Fastrr order webhooks and settlement', () => {
       });
       await CartModel.create({ user, version: 4, expiresAt: new Date(Date.now() + 60_000), items: [{ product: product._id, variant, price: 1, quantity: 2 }] });
       provider.createSession.mockResolvedValue({ token: 'test-token', expires_at: new Date(Date.now() + 60_000).toISOString(), data: { order_id: id } });
+      // A start that carries Cruisin's address form is the quoted flow: it needs a
+      // fresh Cruisin delivery quote, the same as the storefront fetches before it.
+      const deliveryQuote = async () => await LogisticsQuoteService.create(String(user), {
+        deliveryPostcode: address.postalCode, paymentMode: 'prepaid', expectedCartVersion: 4
+      }) as { quoteId: string; options: Array<{ code: string; shippingCharge: number }> };
+      const quote = await deliveryQuote();
+      const shipping = quote.options.find(option => option.code === 'standard')!.shippingCharge;
       const input = {
-        shippingAddress: address, billingAddress: address, expectedCartVersion: 4,
+        shippingAddress: address, billingAddress: address, expectedCartVersion: 4, logisticsQuoteId: quote.quoteId,
         paymentMethod: 'razorpay' as const, paymentMode: 'online' as const, idempotencyKey: 'fastrr-test-attempt'
       };
       const otherUser = new Types.ObjectId().toString();
@@ -138,13 +150,16 @@ describe('Fastrr order webhooks and settlement', () => {
         discount: { amount: 1780.02, couponCode: 'TESTSRC' }
       }));
       expect(await OrderModel.findById(first.orderId).lean()).toMatchObject({
-        subtotal: 1798, discount: 1780.02, couponCode: 'TESTSRC', total: 17.98, stockReserved: true
+        subtotal: 1798, discount: 1780.02, couponCode: 'TESTSRC', shipping, total: Math.round((17.98 + shipping) * 100) / 100,
+        logisticsQuoteId: quote.quoteId, stockReserved: true
       });
       settings.FASTRR_CHECKOUT_ONLY = true;
       await expect(OrderService.checkout(otherUser, input)).rejects.toMatchObject({ statusCode: 409 });
       settings.FASTRR_CHECKOUT_ONLY = false;
       expect((await ProductModel.findById(product._id).lean())?.variants[0]?.stock).toBe(3);
-      await expect(OrderService.startFastrr(String(user), { ...input, idempotencyKey: 'another-attempt' })).rejects.toMatchObject({ statusCode: 409 });
+      await expect(OrderService.startFastrr(String(user), {
+        ...input, idempotencyKey: 'another-attempt', logisticsQuoteId: (await deliveryQuote()).quoteId
+      })).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining('checkout in progress') });
       await expect(OrderService.startFastrr(String(user), { idempotencyKey: 'new-browser', expectedCartVersion: 4 })).resolves.toEqual(first);
       await CartModel.updateOne({ user }, { $inc: { version: 1 } });
       await expect(OrderService.startFastrr(String(user), { idempotencyKey: 'changed-bag', expectedCartVersion: 5 })).resolves.toEqual({
@@ -177,6 +192,7 @@ describe('Fastrr order webhooks and settlement', () => {
       shippingSettings.mockRestore();
       await ProductModel.deleteOne({ _id: product._id });
       await FastrrCatalogIdModel.deleteOne({ _id: 'variant:' + variant });
+      await LogisticsQuoteModel.deleteMany({ user });
     }
   });
 
