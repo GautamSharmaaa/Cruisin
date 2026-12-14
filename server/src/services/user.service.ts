@@ -2,6 +2,7 @@
 import { UserModel } from '../models/user.model.js';
 import { OrderModel } from '../models/order.model.js';
 import type { PaginatedResult } from '../types/api.types.js';
+import type { UserRole } from '../types/auth.types.js';
 import { endAllSessions } from './account-access.js';
 import { ApiError } from '../utils/api-error.js';
 import { normalizeEmail } from '../utils/sanitize.js';
@@ -91,10 +92,14 @@ export const UserService = {
     return { items: enriched, total, page, pages: Math.ceil(total / limit) };
   },
 
-  async update(id: string, input: Record<string, unknown>): Promise<unknown> {
+  async update(id: string, input: Record<string, unknown>, actorRole: UserRole): Promise<unknown> {
     const current = await UserModel.findById(id).select('role isActive').lean();
     if (!current) {
       throw new ApiError(404, 'User not found');
+    }
+    // An admin must not grant themselves more than they hold, or take over a superadmin by editing its phone.
+    if (actorRole !== 'superadmin' && (current.role === 'superadmin' || input.role === 'superadmin')) {
+      throw new ApiError(403, 'Only a superadmin can change superadmin access');
     }
     const nextRole = typeof input.role === 'string' ? input.role : current.role;
     const nextActive = typeof input.isActive === 'boolean' ? input.isActive : current.isActive;

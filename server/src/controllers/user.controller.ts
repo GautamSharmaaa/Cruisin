@@ -10,7 +10,7 @@ export const UserController = {
     res.json(new ApiResponse(users, 'Users loaded'));
   }),
   update: asyncHandler(async (req: Request<Record<string, string>, unknown, Record<string, unknown>>, res: Response): Promise<void> => {
-    const user = await UserService.update(String(req.params.id ?? ''), req.body);
+    const user = await UserService.update(String(req.params.id ?? ''), req.body, req.user?.role ?? 'customer');
     res.json(new ApiResponse(user, 'User updated'));
   })
 };

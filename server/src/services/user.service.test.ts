@@ -31,7 +31,7 @@ describe('UserService admin updates', () => {
     userModel.findById.mockReturnValue(findByIdLean({ role: 'superadmin', isActive: true }));
     userModel.countDocuments.mockResolvedValue(0);
 
-    await expect(UserService.update('user-1', { role: 'admin', isActive: true })).rejects.toMatchObject({
+    await expect(UserService.update('user-1', { role: 'admin', isActive: true }, 'superadmin')).rejects.toMatchObject({
       statusCode: 400,
       message: 'At least one active superadmin is required'
     });
@@ -45,9 +45,19 @@ describe('UserService admin updates', () => {
     userModel.countDocuments.mockResolvedValue(1);
     userModel.findByIdAndUpdate.mockResolvedValue(updated);
 
-    await expect(UserService.update('user-1', { role: 'admin', isActive: true })).resolves.toBe(updated);
+    await expect(UserService.update('user-1', { role: 'admin', isActive: true }, 'superadmin')).resolves.toBe(updated);
     expect(userModel.findByIdAndUpdate).toHaveBeenCalledWith('user-1', { role: 'admin', isActive: true }, { new: true, runValidators: true });
     expect(endAllSessions).toHaveBeenCalledWith('user-1');
+  });
+
+  it('lets only a superadmin grant superadmin or change a superadmin', async () => {
+    const { UserService } = await import('./user.service.js');
+    userModel.findById.mockReturnValue(findByIdLean({ role: 'admin', isActive: true }));
+    await expect(UserService.update('user-1', { role: 'superadmin' }, 'admin')).rejects.toMatchObject({ statusCode: 403 });
+
+    userModel.findById.mockReturnValue(findByIdLean({ role: 'superadmin', isActive: true }));
+    await expect(UserService.update('user-2', { phone: '+919800000000' }, 'admin')).rejects.toMatchObject({ statusCode: 403 });
+    expect(userModel.findByIdAndUpdate).not.toHaveBeenCalled();
   });
 
   it('uses a legitimate checkout name, hides synthetic email, and reports net collected spend only', async () => {

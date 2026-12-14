@@ -18,6 +18,7 @@ import { COPY } from '@/constants/copy';
 import { ROUTES } from '@/constants/routes';
 import { useGoogleLogin, useLogin, useRegister, useRequestOtp, useVerifyOtp } from '@/hooks/useAuth';
 import { FastrrSignIn, useFastrrLoginConfig } from './fastrr-sign-in';
+import { internalPath } from '@/lib/internal-path';
 import { e164PhoneSchema, loginSchema, registerSchema, otpVerifySchema } from '@/lib/schemas';
 import { acquireBodyScrollLock } from '@/lib/body-scroll-lock';
 import {useCompactAuth} from '@/hooks/useCompactAuth';
@@ -186,7 +187,7 @@ export function AuthPage({ initialTab, presentation = 'page', initialMethod, red
 
   const finishAuth = (user: User): void => {
     const redirect = redirectTo ?? searchParams.get('redirect') ?? searchParams.get('next');
-    const destination = redirect?.startsWith('/') && !redirect.startsWith('//') ? redirect : destinationFor(user);
+    const destination = internalPath(redirect) ?? destinationFor(user);
     onDismiss?.();
     if (destination === ROUTES.checkout && window.location.pathname !== ROUTES.checkout) {
       window.location.assign(destination);

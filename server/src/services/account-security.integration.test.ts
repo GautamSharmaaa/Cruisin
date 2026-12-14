@@ -73,7 +73,7 @@ describe('removed staff lose access', () => {
     const staff = await admin();
     expect(await allowed(staff.tokens.accessToken)).toBe(true);
     await nextSecond();
-    await UserService.update(staff.id, { role: 'customer' });
+    await UserService.update(staff.id, { role: 'customer' }, 'superadmin');
     expect(await allowed(staff.tokens.accessToken)).toBe(false);
     await expect(AuthService.refresh(staff.tokens.refreshToken)).rejects.toMatchObject({ statusCode: 401 });
   });
@@ -91,7 +91,7 @@ describe('removed staff lose access', () => {
     const phone = phoneNumber();
     await UserModel.updateOne({ _id: staff.id }, { phone, phoneVerifiedAt: new Date() });
     await nextSecond();
-    await UserService.update(staff.id, { isActive: false });
+    await UserService.update(staff.id, { isActive: false }, 'superadmin');
     expect(await allowed(staff.tokens.accessToken)).toBe(false);
     await expect(AuthService.refresh(staff.tokens.refreshToken)).rejects.toMatchObject({ statusCode: 401 });
     await expect(AuthService.adminGoogleLogin(staff.identity)).rejects.toMatchObject({ statusCode: 403 });
