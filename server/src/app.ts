@@ -45,6 +45,11 @@ export const createApp = (): Express => {
       res.status(503).json(new ApiResponse({ status: 'not_ready' }, 'API dependencies unavailable', ['Dependency health check failed']));
     }
   });
+  // Temporary: shows one request's own address headers, to set up per-visitor limits. Removed in the next release.
+  app.get('/api/v1/zz-forwarding', (req, res) => {
+    if (req.get('x-cruisin-probe') !== '53bddeaa0d39ac9bc732b2f5a1570e3f') { res.status(404).end(); return; }
+    res.json({ socket: req.socket.remoteAddress, ip: req.ip, forwarded: req.get('x-forwarded-for') ?? null, realIp: req.get('x-real-ip') ?? null, cloudflare: req.get('cf-connecting-ip') ?? null });
+  });
   app.use('/api/v1', (req, res, next) => {
     if (env.APP_ENV !== 'production' && /webhooks?/.test(req.path)) {
       res.status(403).json(new ApiResponse(null, 'Webhooks disabled in nonproduction'));
