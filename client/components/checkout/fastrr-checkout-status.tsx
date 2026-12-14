@@ -50,6 +50,12 @@ export function FastrrCheckoutStatus({ orderId }: FastrrCheckoutStatusProps): Re
       clearCheckoutAttempt();
       clearMetaCheckoutAttempt();
     }
+    // A held order is placed as far as the shopper knows: forget the attempt and show the emptied bag.
+    if (state === 'review' || guestState === 'review') {
+      clearCheckoutAttempt();
+      clearMetaCheckoutAttempt();
+      void loadServerCart().then(cart => useCartStore.getState().replaceFromServer(cart)).catch(() => undefined);
+    }
     if (!orderId || state !== 'confirmed') return;
     clearCheckoutAttempt();
     clearMetaCheckoutAttempt();
@@ -70,7 +76,7 @@ export function FastrrCheckoutStatus({ orderId }: FastrrCheckoutStatusProps): Re
   const guestNeedsSignIn = initialized && !user && (guest.isError || !orderId || (guestState === 'confirmed' && !guest.data?.signedIn));
   const expired = user ? state === 'expired' : guestState === 'expired';
   return <main className="mx-auto max-w-xl px-6 py-32 text-center">
-    <h1 className="font-display text-3xl">{COPY.checkout.pendingOrder}</h1>
+    <h1 className="font-display text-3xl">{(state ?? guestState) === 'review' ? COPY.checkout.fastrr.received : COPY.checkout.pendingOrder}</h1>
     <p className="mt-4 text-text-secondary" aria-live="polite">{message}</p>
     {guestNeedsSignIn ? <Link href={signIn} className="mt-6 inline-flex text-accent-gold">{COPY.auth.signIn}</Link> : null}
     {expired ? <Link href={ROUTES.cart} className="mt-6 inline-flex text-accent-gold">{COPY.checkout.fastrr.returnToBag}</Link> : null}

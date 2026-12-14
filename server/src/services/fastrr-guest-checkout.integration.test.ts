@@ -2,6 +2,8 @@ import mongoose, { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProviderModel } from '../models/auth-provider.model.js';
 import { CartModel } from '../models/cart.model.js';
+import { CouponModel } from '../models/coupon.model.js';
+import { CouponRedemptionModel } from '../models/coupon-redemption.model.js';
 import { FastrrCatalogIdModel } from '../models/fastrr-catalog-id.model.js';
 import { LogisticsJobModel } from '../models/logistics-job.model.js';
 import { OrderModel } from '../models/order.model.js';
@@ -75,7 +77,7 @@ afterAll(async () => {
   await mongoose.disconnect();
 });
 
-async function guestBag() {
+async function guestBag(couponCode?: string) {
   const sessionId = 'guest-' + new Types.ObjectId().toString();
   sessions.push(sessionId);
   const variant = new Types.ObjectId();
@@ -86,7 +88,7 @@ async function guestBag() {
   });
   products.push(product._id);
   variants.push(String(variant));
-  await CartModel.create({ sessionId, version: 2, expiresAt: new Date(Date.now() + 60_000), items: [{ product: product._id, variant, price: 1999, quantity: 1 }] });
+  await CartModel.create({ sessionId, version: 2, couponCode, expiresAt: new Date(Date.now() + 60_000), items: [{ product: product._id, variant, price: 1999, quantity: 1 }] });
   const fastrrOrderId = new Types.ObjectId().toString();
   provider.createSession.mockResolvedValue({ token: 'guest-token', expires_at: new Date(Date.now() + 600_000).toISOString(), data: { order_id: fastrrOrderId } });
   return { sessionId, fastrrOrderId };
@@ -121,7 +123,7 @@ describe('signed-out Fastrr checkout', () => {
     phones.push('+91' + phone);
     const { sessionId, fastrrOrderId } = await guestBag();
     const input = { idempotencyKey: 'guest-attempt-' + sessionId, expectedCartVersion: 2 };
-    await expect(OrderService.startFastrrGuest(sessionId, undefined, { ...input, couponCode: 'SAVE10' })).rejects.toMatchObject({ statusCode: 409 });
+    await expect(OrderService.startFastrrGuest(sessionId, undefined, { ...input, couponCode: 'NOSUCHCODE' })).rejects.toMatchObject({ statusCode: 409 });
 
     const started = await OrderService.startFastrrGuest(sessionId, undefined, input);
     expect(started).toMatchObject({ state: 'pending', token: 'guest-token', claim: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) });
@@ -183,18 +185,18 @@ describe('signed-out Fastrr checkout', () => {
     await expect(OrderService.claimFastrrGuest(started.orderId, started.claim!)).resolves.toEqual({ orderId: started.orderId, state: 'confirmed' });
   });
 
-  // Fastrr applied a coupon of its own, so it would collect far less than the reserved total.
+  // Fastrr reports another item price, so what it would collect cannot be trusted.
   async function placeHeldOrder(phone: string) {
     const { sessionId, fastrrOrderId } = await guestBag();
     const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'held-' + sessionId, expectedCartVersion: 2 });
     const order = await OrderModel.findById(started.orderId).select('+fastrrVariantIds').lean();
     const matching = codDetails(fastrrOrderId, phone, String(order?.fastrrVariantIds?.[0]));
-    await OrderService.finalizeFastrr(started.orderId, { ...matching, total_discount: 1979.01, total_amount_payable: 19.99 });
+    await OrderService.finalizeFastrr(started.orderId, { ...matching, subtotal_price: 999, total_amount_payable: 999 });
     const stock = async () => (await ProductModel.findById(order?.items[0]?.product).lean())?.variants[0]?.stock;
     return { sessionId, started, matching, stock };
   }
 
-  it('holds an order whose Fastrr discount Cruisin did not give, still signs the shopper in, and lets staff cancel it', async () => {
+  it('holds an order whose Fastrr prices differ, still signs the shopper in, and lets staff cancel it', async () => {
     const phone = '9876500004';
     phones.push('+91' + phone);
     const { sessionId, started, stock } = await placeHeldOrder(phone);
@@ -204,7 +206,14 @@ describe('signed-out Fastrr checkout', () => {
       paymentMode: 'cod', shippingAddress: { fullName: 'Guest Buyer', phone, city: 'New Delhi' }
     });
     const notes = (await OrderModel.findById(started.orderId).lean())?.timeline.map(entry => entry.note).join(' | ');
-    expect(notes).toContain('Fastrr total ₹19.99, discount ₹1979.01; reserved total ₹1999');
+    expect(notes).toContain('Fastrr total ₹999, discount ₹0; reserved total ₹1999');
+    // The shopper sees an ordinary pending order with nothing about how it was checked.
+    const shown = await OrderService.byId(started.orderId, { userId: String(customer?._id), role: 'customer' });
+    expect(JSON.stringify(shown)).not.toMatch(/fastrr review|reserved total|logistics_error|fastrrReview/i);
+    expect(shown).toMatchObject({ orderStatus: 'pending', fulfillmentStatus: 'unfulfilled', timeline: [{ status: 'pending', note: 'Order received' }] });
+    expect(await OrderService.list(String(customer?._id))).toHaveLength(1);
+    // It does not stop them from checking out again, and their bag is empty like after any order.
+    expect(await CartModel.exists({ sessionId })).toBeNull();
     await expect(OrderService.claimFastrrGuest(started.orderId, started.claim!)).resolves.toEqual({
       orderId: started.orderId, state: 'review', customerId: String(customer?._id)
     });
@@ -215,8 +224,6 @@ describe('signed-out Fastrr checkout', () => {
     expect(await OrderModel.findById(started.orderId).lean()).toMatchObject({ orderStatus: 'cancelled', paymentStatus: 'cancelled', stockReserved: false });
     expect(await stock()).toBe(5);
     await expect(OrderService.fastrrOrderStatus(String(customer?._id), started.orderId)).resolves.toMatchObject({ state: 'expired' });
-    // The shopper's bag is theirs to check out again.
-    expect(await CartModel.exists({ sessionId })).not.toBeNull();
   });
 
   it('confirms a held order on re-check once Fastrr reports the reserved totals', async () => {
@@ -227,6 +234,57 @@ describe('signed-out Fastrr checkout', () => {
     await OrderService.finalizeFastrr(started.orderId, matching);
     expect(await OrderModel.findById(started.orderId).lean()).toMatchObject({ orderStatus: 'placed', paymentStatus: 'cod_pending' });
     expect(await CartModel.exists({ sessionId })).toBeNull();
+  });
+
+  it('confirms an order whose coupon was applied inside Fastrr, at the amount Fastrr will collect', async () => {
+    const phone = '9876500006';
+    phones.push('+91' + phone);
+    const { sessionId, fastrrOrderId } = await guestBag();
+    const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'fc-' + sessionId, expectedCartVersion: 2 });
+    const reserved = await OrderModel.findById(started.orderId).select('+fastrrVariantIds').lean();
+    await OrderService.finalizeFastrr(started.orderId, {
+      ...codDetails(fastrrOrderId, phone, String(reserved?.fastrrVariantIds?.[0])),
+      total_discount: 1979.01, total_amount_payable: 19.99, coupon_codes: ['FASTRR99']
+    });
+    const order = await OrderModel.findById(started.orderId).lean();
+    expect(order).toMatchObject({
+      orderStatus: 'placed', paymentStatus: 'cod_pending', paymentMode: 'cod', discount: 1979.01, couponDiscount: 1979.01,
+      couponCode: 'FASTRR99', total: 19.99, amountDue: 19.99
+    });
+    expect(order?.fastrrReview).toBeFalsy();
+    const shown = await OrderService.byId(started.orderId, { userId: String(order?.user), role: 'customer' });
+    expect(JSON.stringify((shown as { timeline: unknown }).timeline)).not.toMatch(/fastrr/i);
+  });
+
+  it('takes a signed-out cart coupon into checkout and counts it for that customer', async () => {
+    const phone = '9876500007';
+    phones.push('+91' + phone);
+    const code = 'GUEST' + new Types.ObjectId().toString().slice(-6).toUpperCase();
+    const coupon = await CouponModel.create({ code, type: 'percentage', value: 10, validFrom: new Date(Date.now() - 60_000), validUntil: new Date(Date.now() + 600_000) });
+    try {
+      const { sessionId, fastrrOrderId } = await guestBag(code);
+      const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'cc-' + sessionId, expectedCartVersion: 2 });
+      expect(provider.createSession).toHaveBeenCalledWith(expect.objectContaining({ discount: { amount: 199.9, couponCode: code } }));
+      const reserved = await OrderModel.findById(started.orderId).select('+fastrrVariantIds').lean();
+      await OrderService.finalizeFastrr(started.orderId, {
+        ...codDetails(fastrrOrderId, phone, String(reserved?.fastrrVariantIds?.[0])),
+        total_discount: 199.9, total_amount_payable: 1799.1, coupon_codes: [code]
+      });
+      const order = await OrderModel.findById(started.orderId).lean();
+      expect(order).toMatchObject({ orderStatus: 'placed', discount: 199.9, couponCode: code, total: 1799.1 });
+      expect(await CouponRedemptionModel.findOne({ order: order?._id }).lean()).toMatchObject({ status: 'confirmed', customer: order?.user });
+      expect((await CouponModel.findById(coupon._id).lean())?.usedCount).toBe(1);
+    } finally {
+      await Promise.all([CouponModel.deleteOne({ _id: coupon._id }), CouponRedemptionModel.deleteMany({ coupon: coupon._id })]);
+    }
+  });
+
+  it('keeps a checkout that was opened but never completed out of the shopper’s orders', async () => {
+    const userId = new Types.ObjectId();
+    const { sessionId } = await guestBag();
+    const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'never-' + sessionId, expectedCartVersion: 2 });
+    await OrderModel.updateOne({ _id: started.orderId }, { $set: { user: userId } });
+    expect(await OrderService.list(String(userId))).toHaveLength(0);
   });
 
   it('stays off unless signed-out checkout is switched on', async () => {

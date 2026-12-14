@@ -109,9 +109,10 @@ export const useFastrrGuestCheckout = () => useMutation({
   mutationFn: async (input: { metaEventId?: string }): Promise<FastrrCheckoutResult> => {
     await flushCartMutations();
     const cart = useCartStore.getState();
-    const fingerprint = JSON.stringify(['fastrr-guest', cart.version, cart.items.map(item => [item.variantId, item.quantity]).sort()]);
+    const fingerprint = JSON.stringify(['fastrr-guest', cart.version, cart.coupon ?? '', cart.items.map(item => [item.variantId, item.quantity]).sort()]);
     const { data } = await api.post<ApiEnvelope<FastrrCheckoutResult>>('/fastrr/checkout/guest-session', {
-      ...input, idempotencyKey: checkoutAttemptKey(fingerprint), expectedCartVersion: cart.version, meta: getMetaAttribution()
+      ...input, idempotencyKey: checkoutAttemptKey(fingerprint), expectedCartVersion: cart.version,
+      couponCode: cart.coupon, meta: getMetaAttribution()
     });
     return data.data;
   }

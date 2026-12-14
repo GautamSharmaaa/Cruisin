@@ -12,8 +12,11 @@ import { Drawer } from '@/components/shared/drawer';
 import { EmptyState } from '@/components/shared/empty-state';
 import { COPY } from '@/constants/copy';
 import { ROUTES } from '@/constants/routes';
+import { useCartRecommendations } from '@/hooks/useCartRecommendations';
+import { useFastrrCheckoutConfig } from '@/hooks/useCheckout';
 import { useSiteSettings } from '@/hooks/useMerchandising';
 import { isCustomerVisibleProduct } from '@/lib/customer-state';
+import { useAuthStore } from '@/store/authStore';
 import { useCartStore } from '@/store/cartStore';
 
 export interface CartDrawerProps { }
@@ -21,6 +24,12 @@ export interface CartDrawerProps { }
 export function CartDrawer(_props: CartDrawerProps): ReactNode {
   const { items, isOpen, closeCart, couponDiscount, freeShipping } = useCartStore();
   const siteSettings = useSiteSettings();
+  // The drawer's content mounts only when it opens, so what it needs is fetched here, before the tap.
+  useCartRecommendations(Array.from(new Set(items.map((item) => item.product.id))), items.length > 0);
+  const user = useAuthStore((state) => state.user);
+  const assisted = useAuthStore((state) => state.assistedUntil !== null);
+  const authReady = useAuthStore((state) => state.isInitialized);
+  useFastrrCheckoutConfig(user?.id, assisted, authReady && items.length > 0);
   const visibleItems = items.filter((item) => isCustomerVisibleProduct(item.product));
   const subtotal = visibleItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
 

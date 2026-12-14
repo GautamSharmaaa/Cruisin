@@ -30,6 +30,13 @@ describe('verifyFastrrOrder for Fastrr-hosted delivery', () => {
       .toMatchObject({ state: 'review' });
   });
 
+  it('takes a coupon applied inside Fastrr, but not the test coupon Cruisin never quoted', () => {
+    const plain = { ...hostedPilot, discount: 0, couponCode: undefined };
+    expect(verifyFastrrOrder(plain, details({ coupon_codes: ['FASTRR50'] })))
+      .toMatchObject({ state: 'cod', delivery: { discount: 1979.01, total: 19.99 } });
+    expect(verifyFastrrOrder(plain, details({ coupon_codes: ['testsrc'] }))).toMatchObject({ state: 'review' });
+  });
+
   it('keeps the strict plan check when Cruisin quoted delivery', () => {
     expect(verifyFastrrOrder({ ...hostedPilot, fastrrHostedDelivery: false, paymentMode: 'cod', shippingMethod: 'standard', shippingAddress: { postalCode: '201318' } }, details()))
       .toMatchObject({ state: 'review' });

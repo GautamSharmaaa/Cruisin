@@ -9,6 +9,7 @@ import { ApiError } from '../utils/api-error.js';
 import { calculateBundleDiscount } from '../utils/bundle-discount.js';
 import type { PaginatedResult } from '../types/api.types.js';
 import { CatalogueHistoryService } from './catalogueHistory.service.js';
+import { publicProductProjection } from '../utils/public-product.js';
 
 export interface ProductFilters {
   q?: string;
@@ -59,7 +60,6 @@ const sortMap = { newest: { sortOrder: 1, createdAt: -1 }, 'price-asc': { basePr
 const adminSortMap = { updated: { updatedAt: -1 }, newest: { createdAt: -1 }, oldest: { createdAt: 1 }, 'price-asc': { basePrice: 1 }, 'price-desc': { basePrice: -1 }, 'sales-desc': { lifetimeSales: -1 }, 'title-asc': { title: 1 } } as const;
 type AdminDirectSort = keyof typeof adminSortMap;
 export const publicProductQuery = { isActive: true, isArchived: { $ne: true }, visibility: 'visible', status: 'published' } as const;
-const publicProductProjection = '-costPrice -costBreakdown -rawCatalogueAttributes -catalogueSource -lastCatalogueImportId -categoryMappingRaw -collectionMappingRaw';
 const defaultCompleteTheFit = { title: 'Suggested', eyebrow: 'Your kit is building', description: 'Explore one more piece.' } as const;
 type RecommendationStrategy = 'manual' | 'frequently_bought_together' | 'best_sellers';
 interface RecommendationAnchor {
@@ -310,17 +310,22 @@ export const ProductService = {
     if (useFrequentlyBoughtTogether) {
       const objectIds = cartIds.map((id) => new Types.ObjectId(id));
       const recentOrderCutoff = new Date(Date.now() - 180 * 24 * 60 * 60 * 1_000);
-      const coPurchases = await OrderModel.aggregate<{ _id: Types.ObjectId; purchases: number }>([
-        { $match: { 'items.product': { $in: objectIds }, orderStatus: { $in: ['placed', 'confirmed', 'processing', 'shipped', 'delivered'] }, paymentStatus: { $in: ['paid', 'partially_paid', 'cod_pending'] }, createdAt: { $gte: recentOrderCutoff }, isAnalyticsTestData: { $ne: true }, isTestOrder: { $ne: true } } },
-        { $unwind: '$items' },
-        { $match: { 'items.product': { $nin: objectIds } } },
-        { $group: { _id: '$items.product', purchases: { $sum: '$items.quantity' } } },
-        { $sort: { purchases: -1 } },
-        { $limit: limit * 4 }
+      // Best sellers are the fallback, so both lookups start together.
+      const [coPurchases, fallback] = await Promise.all([
+        OrderModel.aggregate<{ _id: Types.ObjectId; purchases: number }>([
+          { $match: { 'items.product': { $in: objectIds }, orderStatus: { $in: ['placed', 'confirmed', 'processing', 'shipped', 'delivered'] }, paymentStatus: { $in: ['paid', 'partially_paid', 'cod_pending'] }, createdAt: { $gte: recentOrderCutoff }, isAnalyticsTestData: { $ne: true }, isTestOrder: { $ne: true } } },
+          { $unwind: '$items' },
+          { $match: { 'items.product': { $nin: objectIds } } },
+          { $group: { _id: '$items.product', purchases: { $sum: '$items.quantity' } } },
+          { $sort: { purchases: -1 } },
+          { $limit: limit * 4 }
+        ]),
+        bestSellerRecommendations(cartIds, limit)
       ]);
       const coPurchaseIds = uniqueIds(coPurchases.map((row) => row._id));
       const coPurchaseItems = (await publicRecommendationProducts(coPurchaseIds, cartIds)).slice(0, limit);
       if (coPurchaseItems.length) return { source: 'frequently_bought_together', anchorProductId: idString(configuredAnchor._id), eligibleProductIds: [], ...currentBundle, ...copy, bundleDiscount, items: coPurchaseItems };
+      return { source: 'best_sellers', anchorProductId: idString(configuredAnchor._id), eligibleProductIds: [], ...currentBundle, ...copy, bundleDiscount, items: fallback };
     }
 
     return { source: 'best_sellers', anchorProductId: idString(configuredAnchor._id), eligibleProductIds: [], ...currentBundle, ...copy, bundleDiscount, items: await bestSellerRecommendations(cartIds, limit) };
