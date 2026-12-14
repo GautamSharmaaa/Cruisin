@@ -9,7 +9,7 @@ import type { Product } from '@/types/product.types';
 
 export interface CartItem { product: Product; variantId: string; size: string; color: string; quantity: number; price: number; }
 export type CartAdditionConfirmed = (quantity: number, price: number) => void;
-export interface CartState { items: CartItem[]; isOpen: boolean; coupon?: string; couponDiscount: number; freeShipping: boolean; version: number; syncStatus: 'idle' | 'syncing' | 'error'; syncError?: string; addItem: (item: CartItem, onConfirmed?: CartAdditionConfirmed) => boolean; removeItem: (productId: string, variantId: string) => void; updateQuantity: (productId: string, variantId: string, quantity: number) => void; clearCart: () => void; openCart: () => void; closeCart: () => void; setCoupon: (coupon: string, discount?: number, freeShipping?: boolean, version?: number) => void; clearCoupon: () => void; replaceFromServer: (cart: ServerCart) => void; subtotal: () => number; }
+export interface CartState { items: CartItem[]; isOpen: boolean; coupon?: string; /** A code only checkout can price. */ checkoutCode?: string; setCheckoutCode: (code?: string) => void; couponDiscount: number; freeShipping: boolean; version: number; syncStatus: 'idle' | 'syncing' | 'error'; syncError?: string; addItem: (item: CartItem, onConfirmed?: CartAdditionConfirmed) => boolean; removeItem: (productId: string, variantId: string) => void; updateQuantity: (productId: string, variantId: string, quantity: number) => void; clearCart: () => void; openCart: () => void; closeCart: () => void; setCoupon: (coupon: string, discount?: number, freeShipping?: boolean, version?: number) => void; clearCoupon: () => void; replaceFromServer: (cart: ServerCart) => void; subtotal: () => number; }
 
 export const useCartStore = create<CartState>()(persist((set, get) => ({
   items: [],
@@ -74,12 +74,17 @@ export const useCartStore = create<CartState>()(persist((set, get) => ({
     if (removed) scheduleMutation({ kind: 'remove', product: productId, variant: variantId });
     else if (nextQuantity !== undefined) scheduleMutation({ kind: 'update', product: productId, variant: variantId, quantity: nextQuantity });
   },
-  clearCart: () => set({ items: [], isOpen: false, coupon: undefined, couponDiscount: 0, freeShipping: false, version: 0, syncStatus: 'idle', syncError: undefined }),
+  clearCart: () => set({ items: [], isOpen: false, checkoutCode: undefined, coupon: undefined, couponDiscount: 0, freeShipping: false, version: 0, syncStatus: 'idle', syncError: undefined }),
   openCart: () => set({ isOpen: true }),
   closeCart: () => set({ isOpen: false }),
-  setCoupon: (coupon, discount = 0, freeShipping = false, version) => set((state) => ({ coupon, couponDiscount: discount, freeShipping, version: version ?? state.version })),
+  setCoupon: (coupon, discount = 0, freeShipping = false, version) => set((state) => ({ coupon, checkoutCode: undefined, couponDiscount: discount, freeShipping, version: version ?? state.version })),
+  setCheckoutCode: (checkoutCode) => set({ checkoutCode }),
   clearCoupon: () => set({ coupon: undefined, couponDiscount: 0, freeShipping: false }),
-  replaceFromServer: (cart) => set((state) => ({ ...toAuthoritativeCartState(cart, state.items), syncStatus: 'idle', syncError: undefined })),
+  replaceFromServer: (cart) => set((state) => {
+    const next = toAuthoritativeCartState(cart, state.items);
+    // A Cruisin coupon replaces a checkout code, and an emptied bag drops it.
+    return { ...next, checkoutCode: next.coupon || !next.items.length ? undefined : state.checkoutCode, syncStatus: 'idle', syncError: undefined };
+  }),
   subtotal: () => get().items.reduce((sum, item) => sum + item.price * item.quantity, 0)
 }), {
   name: 'cruisin-cart',

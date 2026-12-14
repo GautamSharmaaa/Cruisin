@@ -1,5 +1,6 @@
 // Governed by .rules v1.0
 import { Types } from 'mongoose';
+import { env } from '../config/env.js';
 import { CartModel } from '../models/cart.model.js';
 import { CouponModel } from '../models/coupon.model.js';
 import { ProductModel } from '../models/product.model.js';
@@ -9,6 +10,13 @@ import { calculateCouponDiscount } from '../utils/coupon-discount.js';
 import { publicProductProjection } from '../utils/public-product.js';
 import { recordPerformanceStage } from '../utils/request-performance.js';
 import { couponUserUsageLimit, couponUsesForCustomer } from './coupon-redemption.service.js';
+
+/**
+ * A code made only in the Shiprocket Checkout dashboard is unknown to Cruisin. While checkout is Fastrr-only the
+ * bag keeps it for checkout to apply. TESTSRC is a 99% test code and is never accepted this way.
+ */
+const checkoutCanPrice = (code: string): boolean => env.APP_ENV === 'production' && env.FASTRR_CHECKOUT_ENABLED
+  && env.FASTRR_CHECKOUT_ONLY && code !== 'TESTSRC' && /^[A-Z0-9_-]{2,40}$/.test(code);
 
 const cartExpiry = (): Date => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 const ownerQuery = (userId?: string, sessionId?: string): Record<string, string> => {
@@ -240,7 +248,22 @@ export const CartService = {
         return loadedCoupon ? couponUsesForCustomer(userId, loadedCoupon) : 0;
       }) : Promise.resolve(0)
     ]);
-    if (!coupon) throw new ApiError(400, 'Invalid coupon');
+    if (!coupon) {
+      // A code Cruisin has but switched off stays refused.
+      if (!checkoutCanPrice(normalizedCode) || await CouponModel.exists({ code: normalizedCode })) throw new ApiError(400, 'Invalid coupon');
+      const bagItems = validatedItems(lines, products);
+      const saving = calculateBundleDiscount(bagItems.map((item) => ({ productId: idString(item.product), quantity: item.quantity })), bundleProducts(products));
+      // Checkout applies either the discount Cruisin sends or its own coupons, never both.
+      if (saving.amount > 0) throw new ApiError(409, 'This code cannot be combined with the bundle saving in your bag');
+      const current = currentVersion(cart);
+      const cleared = await CartModel.findOneAndUpdate(
+        { _id: cart._id, ...versionMatch(current) },
+        { $set: { ...clearCoupon, items: bagItems, expiresAt: cartExpiry() }, $unset: { couponCode: 1 }, $inc: { version: 1 } },
+        { new: true }
+      );
+      if (!cleared) return throwStaleCart(owner);
+      return { atCheckout: true, coupon: normalizedCode, discount: 0, freeShipping: false, version: cleared.version, cart: cartView(cleared, products) };
+    }
     if (userId && uses >= couponUserUsageLimit(coupon)) throw new ApiError(409, 'This coupon has already been used on this account');
     const authoritativeItems = recordPerformanceStage('variants', () => validatedItems(lines, products));
     const result = await recordPerformanceStage('calculation', () => calculateCouponDiscount(coupon, authoritativeItems, products));

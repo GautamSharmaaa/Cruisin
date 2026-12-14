@@ -15,7 +15,7 @@ import { useCartRecommendations } from '@/hooks/useCartRecommendations';
 import { useFastrrCheckout, useFastrrCheckoutConfig, useFastrrGuestCheckout } from '@/hooks/useCheckout';
 import { combinedCartDiscount, recommendationBundleDiscount } from '@/lib/bundle-discount';
 import { isCustomerVisibleProduct } from '@/lib/customer-state';
-import { loadFastrr } from '@/lib/fastrr';
+import { loadFastrr, setFastrrCoupon } from '@/lib/fastrr';
 import { getOrCreateCheckoutEventId, trackCheckoutPaymentSelected, trackCheckoutStarted } from '@/lib/meta-ecommerce';
 import { shippingQuote, type ShippingRateSettings } from '@/lib/shipping';
 import { formatPrice } from '@/lib/utils';
@@ -39,6 +39,7 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
   const [prompt, setPrompt] = useState(false);
   const cartItems = useCartStore((state) => state.items);
   const coupon = useCartStore((state) => state.coupon);
+  const checkoutCode = useCartStore((state) => state.checkoutCode);
   const recommendations = useCartRecommendations(Array.from(new Set(cartItems.map((item) => item.product.id))), cartItems.length > 0);
   const discounts = combinedCartDiscount(cartItems, discount, subtotal, recommendationBundleDiscount(cartItems, recommendations.data));
   const discountedSubtotal = Math.max(0, subtotal - discounts.totalDiscount);
@@ -113,6 +114,7 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
         onCheckout();
         await new Promise((resolve) => window.setTimeout(resolve, 300));
       }
+      setFastrrCoupon(useCartStore.getState().checkoutCode);
       sdk.addToCart(nativeEvent, result.token, { fallbackUrl: status.toString() });
       trackCheckoutPaymentSelected(metaInput, 'online');
     } catch (error) {
@@ -145,6 +147,7 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
       <div className="space-y-4 text-sm text-text-secondary">
       <div className="flex justify-between"><span>{COPY.cart.subtotal}</span><span className="font-mono text-text-primary">{formatPrice(subtotal)}</span></div>
       {discounts.couponDiscount > 0 ? <div className="flex justify-between text-success"><span>Coupon{coupon ? ` (${coupon})` : ''}</span><span>-{formatPrice(discounts.couponDiscount)}</span></div> : null}
+      {checkoutCode && !coupon ? <div className="flex justify-between gap-4 text-text-secondary"><span className="min-w-0 break-words">Code ({checkoutCode})</span><span className="text-right">{discounts.bundleDiscount > 0 ? 'Not combined with the bundle saving' : 'Applied at checkout'}</span></div> : null}
       {discounts.bundleDiscount > 0 ? <div className="flex justify-between text-success"><span>Complete the Fit saving</span><span>-{formatPrice(discounts.bundleDiscount)}</span></div> : null}
       <div className="flex items-center justify-between gap-4"><span>{COPY.cart.shipping}</span><DeliveryPrice quote={delivery} /></div>
       {delivery.promotionReason === 'promotion' ? <p className="text-right text-xs text-success">Limited-time complimentary delivery applied</p> : null}

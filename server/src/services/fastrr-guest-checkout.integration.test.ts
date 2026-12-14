@@ -279,6 +279,39 @@ describe('signed-out Fastrr checkout', () => {
     }
   });
 
+  it('keeps a code made only in the checkout dashboard for checkout to apply', async () => {
+    const { CartService } = await import('./cart.service.js');
+    const phone = '9876500009';
+    phones.push('+91' + phone);
+    const suffix = new Types.ObjectId().toString().slice(-6).toUpperCase();
+    const known = await CouponModel.create({ code: 'OURS' + suffix, type: 'percentage', value: 10, validFrom: new Date(Date.now() - 60_000), validUntil: new Date(Date.now() + 600_000) });
+    const off = await CouponModel.create({ code: 'OFF' + suffix, type: 'percentage', value: 10, isActive: false, validFrom: new Date(Date.now() - 60_000), validUntil: new Date(Date.now() + 600_000) });
+    try {
+      const { sessionId, fastrrOrderId } = await guestBag(known.code);
+      await expect(CartService.applyCoupon(undefined, sessionId, off.code, 2)).rejects.toMatchObject({ statusCode: 400 });
+      await expect(CartService.applyCoupon(undefined, sessionId, 'testsrc', 2)).rejects.toMatchObject({ statusCode: 400 });
+      settings.FASTRR_CHECKOUT_ONLY = false;
+      await expect(CartService.applyCoupon(undefined, sessionId, 'DASH' + suffix, 2)).rejects.toMatchObject({ statusCode: 400 });
+      settings.FASTRR_CHECKOUT_ONLY = true;
+
+      expect(await CartService.applyCoupon(undefined, sessionId, 'dash' + suffix, 2))
+        .toMatchObject({ atCheckout: true, coupon: 'DASH' + suffix, discount: 0, version: 3 });
+      expect((await CartModel.findOne({ sessionId }).lean())?.couponCode).toBeUndefined();
+
+      // No discount of ours goes with it, so checkout is free to apply its own code.
+      const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'dash-' + sessionId, expectedCartVersion: 3 });
+      expect(provider.createSession.mock.calls.at(-1)?.[0]).toMatchObject({ discount: undefined });
+      const reserved = await OrderModel.findById(started.orderId).select('+fastrrVariantIds').lean();
+      await OrderService.finalizeFastrr(started.orderId, {
+        ...codDetails(fastrrOrderId, phone, String(reserved?.fastrrVariantIds?.[0])),
+        total_discount: 199.9, total_amount_payable: 1799.1, coupon_codes: ['DASH' + suffix]
+      });
+      expect(await OrderModel.findById(started.orderId).lean()).toMatchObject({ orderStatus: 'placed', discount: 199.9, couponCode: 'DASH' + suffix, total: 1799.1 });
+    } finally {
+      await CouponModel.deleteMany({ _id: { $in: [known._id, off._id] } });
+    }
+  });
+
   it('keeps a checkout that was opened but never completed out of the shopper’s orders', async () => {
     const userId = new Types.ObjectId();
     const { sessionId } = await guestBag();

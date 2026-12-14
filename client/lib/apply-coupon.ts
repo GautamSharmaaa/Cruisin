@@ -12,6 +12,8 @@ export interface CouponApplication {
   bundleDiscount?: number;
   version?: number;
   cart?: ServerCart;
+  /** Cruisin does not know this code; checkout applies it if it is valid there. */
+  atCheckout?: boolean;
 }
 
 export const applyCouponCode = async (code: string): Promise<CouponApplication> => {
@@ -26,7 +28,8 @@ export const applyCouponCode = async (code: string): Promise<CouponApplication> 
   const responseVersion = applied.cart?.version ?? applied.version ?? current.version;
   if (responseVersion >= current.version) {
     if (applied.cart) current.replaceFromServer(applied.cart);
-    else current.setCoupon(applied.coupon, applied.discount, applied.freeShipping, applied.version);
+    else if (!applied.atCheckout) current.setCoupon(applied.coupon, applied.discount, applied.freeShipping, applied.version);
+    if (applied.atCheckout) useCartStore.getState().setCheckoutCode(applied.coupon);
   }
   return applied;
 };
@@ -34,6 +37,11 @@ export const applyCouponCode = async (code: string): Promise<CouponApplication> 
 export const removeCouponCode = async (): Promise<void> => {
   await flushCartMutations();
   const state = useCartStore.getState();
+  // A checkout code lives only in this browser.
+  if (state.checkoutCode && !state.coupon) {
+    state.setCheckoutCode(undefined);
+    return;
+  }
   const response = await api.delete<ApiEnvelope<ServerCart>>('/cart/coupon', { data: { expectedVersion: state.version } });
   const current = useCartStore.getState();
   if ((response.data.data.version ?? current.version) >= current.version) current.replaceFromServer(response.data.data);

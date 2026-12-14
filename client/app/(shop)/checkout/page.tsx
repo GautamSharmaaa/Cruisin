@@ -34,7 +34,7 @@ import { api } from '@/lib/api';
 import { taxInclusiveCheckoutTotals } from '@/lib/checkout-totals';
 import { combinedCartDiscount, recommendationBundleDiscount } from '@/lib/bundle-discount';
 import { checkoutPaymentSessionIssue } from '@/lib/checkout-payment';
-import { loadFastrr } from '@/lib/fastrr';
+import { loadFastrr, setFastrrCoupon } from '@/lib/fastrr';
 import { isCustomerVisibleProduct } from '@/lib/customer-state';
 import { useMarketingConsentId } from '@/lib/meta-consent';
 import { clearMetaCheckoutAttempt, getOrCreateCheckoutEventId, trackCheckoutPaymentSelected, trackCheckoutStarted } from '@/lib/meta-ecommerce';
@@ -231,6 +231,7 @@ export default function CheckoutPage(): ReactNode {
         const status = new URL('/checkout/fastrr', window.location.origin);
         status.searchParams.set('order', result.orderId);
         if (!result.token) { router.push(status.pathname + status.search); return; }
+        setFastrrCoupon(useCartStore.getState().checkoutCode);
         sdk.addToCart(nativeEvent, result.token, { fallbackUrl: status.toString() });
         setFastrrStatusPath(status.pathname + status.search);
         trackCheckoutPaymentSelected({ items: visibleCartItems, value: orderTotal }, cod ? 'cod' : 'online');

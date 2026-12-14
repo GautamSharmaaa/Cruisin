@@ -13,7 +13,10 @@ import { useCartStore } from '@/store/cartStore';
 type CouponForm = z.infer<typeof couponSchema>;
 export interface CouponInputProps { }
 export function CouponInput(_props: CouponInputProps): ReactNode {
-  const coupon = useCartStore((state) => state.coupon);
+  const appliedCoupon = useCartStore((state) => state.coupon);
+  const checkoutCode = useCartStore((state) => state.checkoutCode);
+  const coupon = appliedCoupon ?? checkoutCode;
+  const atCheckout = !appliedCoupon && Boolean(checkoutCode);
   const couponDiscount = useCartStore((state) => state.couponDiscount);
   const freeShipping = useCartStore((state) => state.freeShipping);
   const [editing, setEditing] = useState(false);
@@ -43,7 +46,7 @@ export function CouponInput(_props: CouponInputProps): ReactNode {
   };
   if (coupon && !editing) return <div className="border-y border-border-subtle py-4" aria-live="polite">
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-      <div className="min-w-0"><div className="flex items-center gap-2"><span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-success/15 text-[10px] text-success">✓</span><p className="truncate font-mono text-xs tracking-[0.08em] text-text-primary">{coupon}</p></div><p className="mt-1 pl-7 text-[11px] text-text-secondary">{couponDiscount > 0 ? `You save ${formatPrice(couponDiscount)}` : freeShipping ? 'Complimentary shipping is active' : 'Saving is active'}</p></div>
+      <div className="min-w-0"><div className="flex items-center gap-2"><span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-success/15 text-[10px] text-success">✓</span><p className="truncate font-mono text-xs tracking-[0.08em] text-text-primary">{coupon}</p></div><p className="mt-1 pl-7 text-[11px] text-text-secondary">{atCheckout ? 'Checkout applies it if the code is valid' : couponDiscount > 0 ? `You save ${formatPrice(couponDiscount)}` : freeShipping ? 'Complimentary shipping is active' : 'Saving is active'}</p></div>
       <div className="flex shrink-0 items-center gap-3"><button type="button" className="min-h-9 text-[10px] uppercase tracking-[0.12em] text-text-secondary transition hover:text-text-primary" onClick={() => setEditing(true)} disabled={removing}>Change</button><span className="text-border-strong">•</span><button type="button" className="min-h-9 text-[10px] uppercase tracking-[0.12em] text-text-muted transition hover:text-text-primary disabled:cursor-wait" onClick={() => void remove()} disabled={removing}>{removing ? 'Removing…' : 'Remove'}</button></div>
     </div>
     {removeError ? <p role="alert" className="mt-2 text-xs text-danger">{removeError}</p> : null}

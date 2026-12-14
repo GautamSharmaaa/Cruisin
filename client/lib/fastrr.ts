@@ -35,3 +35,9 @@ export function loadFastrr(): Promise<FastrrSdk> {
   }).catch((error: unknown) => { loading = undefined; throw error; });
   return loading;
 }
+
+/** Fastrr applies a dashboard coupon it finds in this cookie. No code removes an earlier one. */
+export function setFastrrCoupon(code?: string): void {
+  const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+  document.cookie = `discount_code=${encodeURIComponent(code ?? '')}; path=/; max-age=${code ? 1800 : 0}; SameSite=Lax${secure}`;
+}
