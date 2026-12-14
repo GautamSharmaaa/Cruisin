@@ -279,6 +279,69 @@ describe('signed-out Fastrr checkout', () => {
     }
   });
 
+  it('holds a signed-out order that reuses a one-per-customer code, until staff accept it', async () => {
+    const phone = '9876500012';
+    phones.push('+91' + phone);
+    const code = 'ONCE' + new Types.ObjectId().toString().slice(-6).toUpperCase();
+    const coupon = await CouponModel.create({ code, type: 'percentage', value: 10, validFrom: new Date(Date.now() - 60_000), validUntil: new Date(Date.now() + 600_000) });
+    const order = async () => {
+      const { sessionId, fastrrOrderId } = await guestBag(code);
+      const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'once-' + sessionId, expectedCartVersion: 2 });
+      const reserved = await OrderModel.findById(started.orderId).select('+fastrrVariantIds').lean();
+      const details = {
+        ...codDetails(fastrrOrderId, phone, String(reserved?.fastrrVariantIds?.[0])),
+        total_discount: 199.9, total_amount_payable: 1799.1, coupon_codes: [code]
+      };
+      await OrderService.finalizeFastrr(started.orderId, details);
+      return { orderId: started.orderId, details };
+    };
+    try {
+      const first = await order();
+      expect(await OrderModel.findById(first.orderId).lean()).toMatchObject({ orderStatus: 'placed' });
+
+      const second = await order();
+      const held = await OrderModel.findById(second.orderId).lean();
+      expect(held).toMatchObject({ orderStatus: 'pending', paymentStatus: 'pending', fastrrReview: true, stockReserved: true, couponCode: code, total: 1799.1, user: expect.anything() });
+      expect(held?.shippingAddress?.phone).toBe(phone);
+      expect(held?.timeline.at(-1)?.note).toContain('already used by this customer');
+      expect(await CouponRedemptionModel.countDocuments({ order: second.orderId })).toBe(0);
+      expect(await LogisticsJobModel.countDocuments({ dedupeKey: 'order-created:' + second.orderId })).toBe(0);
+      expect((await CouponModel.findById(coupon._id).lean())?.usedCount).toBe(1);
+
+      // A later report from Fastrr leaves it held; only staff re-checking it accepts the order.
+      await OrderService.finalizeFastrr(second.orderId, second.details);
+      expect(await OrderModel.findById(second.orderId).lean()).toMatchObject({ orderStatus: 'pending', fastrrReview: true });
+      await OrderService.recheckFastrr(second.orderId, 'staff');
+      await OrderService.finalizeFastrr(second.orderId, second.details);
+      expect(await OrderModel.findById(second.orderId).lean()).toMatchObject({ orderStatus: 'placed', paymentStatus: 'cod_pending' });
+    } finally {
+      await Promise.all([CouponModel.deleteOne({ _id: coupon._id }), CouponRedemptionModel.deleteMany({ coupon: coupon._id })]);
+    }
+  });
+
+  it('holds a reused code even when the order cannot be linked to the phone’s deleted account', async () => {
+    const phone = '9876500013';
+    phones.push('+91' + phone);
+    const code = 'GONE' + new Types.ObjectId().toString().slice(-6).toUpperCase();
+    const coupon = await CouponModel.create({ code, type: 'percentage', value: 10, validFrom: new Date(Date.now() - 60_000), validUntil: new Date(Date.now() + 600_000) });
+    const former = await UserModel.create({ name: 'Former', email: 'former-' + code + '@cruisin.local', passwordHash: 'x', phone: '+91' + phone, isActive: false, status: 'deleted', deletedAt: new Date() });
+    await OrderModel.collection.insertOne({ user: former._id, couponCode: code, orderStatus: 'delivered', paymentStatus: 'paid', orderNumber: 'CR-' + code, checkoutIdempotencyKey: 'old-' + code });
+    try {
+      const { sessionId, fastrrOrderId } = await guestBag(code);
+      const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'gone-' + sessionId, expectedCartVersion: 2 });
+      const reserved = await OrderModel.findById(started.orderId).select('+fastrrVariantIds').lean();
+      await OrderService.finalizeFastrr(started.orderId, {
+        ...codDetails(fastrrOrderId, phone, String(reserved?.fastrrVariantIds?.[0])),
+        total_discount: 199.9, total_amount_payable: 1799.1, coupon_codes: [code]
+      });
+      const held = await OrderModel.findById(started.orderId).lean();
+      expect(held).toMatchObject({ orderStatus: 'pending', fastrrReview: true });
+      expect(held?.user).toBeUndefined();
+    } finally {
+      await Promise.all([CouponModel.deleteOne({ _id: coupon._id }), OrderModel.collection.deleteMany({ couponCode: code, user: former._id })]);
+    }
+  });
+
   it('keeps a code made only in the checkout dashboard for checkout to apply', async () => {
     const { CartService } = await import('./cart.service.js');
     const phone = '9876500009';

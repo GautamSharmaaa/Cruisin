@@ -32,7 +32,7 @@ import { LogisticsJobService } from './logistics/logistics-job.service.js';
 import { shouldAutoCreateProviderOrder } from './logistics/logistics-automation.service.js';
 import { LogisticsQuoteService, type PricedCartLine } from './logistics/logistics-quote.service.js';
 import { LogisticsService } from './logistics/logistics.service.js';
-import { assertCouponCustomerEligible, confirmCouponRedemption, releaseCouponRedemption, reserveCouponRedemption } from './coupon-redemption.service.js';
+import { assertCouponCustomerEligible, confirmCouponRedemption, couponUserUsageLimit, couponUsesForCustomer, releaseCouponRedemption, reserveCouponRedemption } from './coupon-redemption.service.js';
 import { InvoiceService } from './invoice.service.js';
 import { ReturnRefundReconciliationService } from './return-refund-reconciliation.service.js';
 import { canQueueMeta, metaPurchaseReceipt, type MetaOrderAttribution } from './meta-attribution.js';
@@ -40,7 +40,7 @@ import { isMetaPurchaseConfirmed } from '@cruisin/contracts/meta-commerce';
 import { FastrrCatalogService } from './fastrr-catalog.service.js';
 import { createFastrrCheckoutClient, type FastrrOrderDetails } from './fastrr-checkout-client.js';
 import { verifyFastrrOrder, fastrrCheckoutAddresses, fastrrCheckoutSummary } from './fastrr-order-verification.js';
-import { fastrrCheckoutCustomer } from './fastrr-customer.service.js';
+import { fastrrCheckoutCustomer, fastrrVerifiedPhone } from './fastrr-customer.service.js';
 
 type AddressInput = Record<string, unknown>;
 export type CheckoutInput = { shippingAddress: AddressInput; billingAddress: AddressInput; paymentMethod: PaymentMethod; paymentMode?: CheckoutPaymentMode; shippingMethod?: ShippingMethod; logisticsQuoteId?: string; couponCode?: string; expectedCartVersion?: number; idempotencyKey: string; metaEventId?: string; metaAttribution?: MetaOrderAttribution };
@@ -113,20 +113,34 @@ const applyFastrrDiscount = async (order: FastrrOrder, discount: number, codes: 
 };
 
 /**
- * A signed-out shopper's coupon is counted once Fastrr says who they are. They have already been quoted that
- * price, so a used-up coupon is noted for staff instead of stopping the order.
+ * A signed-out shopper's coupon is counted once Fastrr says who they are. Returns the reason to hold the order
+ * when that shopper has already had the coupon: they were quoted the price before anyone knew who they were.
  */
-const countGuestCoupon = async (order: FastrrOrder, customerId: string, session?: ClientSession): Promise<void> => {
-  if (!order.couponCode) return;
+const countGuestCoupon = async (
+  order: FastrrOrder, shopper: { customerId?: string; phone?: string }, session?: ClientSession
+): Promise<string | undefined> => {
+  if (!order.couponCode) return undefined;
   const coupon = await CouponModel.findOne({ code: order.couponCode }).session(session ?? null);
-  if (!coupon) return; // The coupon exists only in Fastrr.
+  if (!coupon) return undefined; // The coupon exists only in Fastrr.
+  const { customerId, phone } = shopper;
+  // An order that could not be linked may still come from a phone that has had the code, such as on a deleted account.
+  const accounts = customerId ? [customerId] : phone
+    ? (await UserModel.find({ $or: [{ phone }, { whatsappNumber: phone }] }).select('_id').session(session ?? null).lean()).map((account) => String(account._id))
+    : [];
+  for (const account of accounts) {
+    if (await couponUsesForCustomer(account, coupon, session) >= couponUserUsageLimit(coupon)) {
+      return `Coupon ${order.couponCode} was already used by this customer`;
+    }
+  }
+  if (!customerId) return undefined;
   try {
-    await assertCouponCustomerEligible(customerId, coupon);
     await reserveCouponRedemption({ customerId, coupon, orderId: order._id, status: 'confirmed', session });
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
+    // The code ran out or ended while the shopper was paying. Their price stands.
     order.timeline.push({ status: 'fastrr_coupon', timestamp: new Date(), note: `Coupon ${order.couponCode} went past its limit: ${error.message}` });
   }
+  return undefined;
 };
 
 const fastrrStatus = (order: { _id: unknown; paymentStatus: string; fastrrReview?: boolean | null; orderStatus: string; cancellation?: { requestedBy?: string | null } | null }) => ({
@@ -1313,11 +1327,25 @@ export const OrderService = {
         order.paymentMode = cod ? 'cod' : 'online';
         order.paymentMethod = cod ? 'cod' : 'fastrr';
       }
+      const acceptedByStaff = order.timeline.some((entry) => entry.status === 'fastrr_recheck');
+      const couponReuse = guestSessionId && !acceptedByStaff && (newlyLinked || !order.user)
+        ? await countGuestCoupon(order, { customerId: newlyLinked, phone: fastrrVerifiedPhone(details.phone) }, session)
+        : undefined;
+      if (couponReuse) {
+        // Nothing ships until staff decide. Re-checking the order with Fastrr accepts it.
+        const summary = fastrrCheckoutSummary(details);
+        order.set({ shippingAddress: verified.shipping, billingAddress: verified.billing, fastrrReview: true, fulfillmentStatus: 'logistics_error' });
+        order.fastrrToken = undefined;
+        order.fastrrNextSyncAt = undefined;
+        order.timeline.push({ status: 'fastrr_review', timestamp: new Date(), note: couponReuse + (summary ? `. Checkout: ${summary}` : '') });
+        await order.save(sessionOptions(session));
+        await clearCheckedOutCart(order, session);
+        return { state: 'held' as const };
+      }
       order.paymentStatus = cod ? 'cod_pending' : 'paid';
       order.orderStatus = cod ? 'placed' : 'confirmed';
       order.amountPaid = cod ? 0 : order.total;
       order.amountDue = cod ? order.total : 0;
-      if (newlyLinked) await countGuestCoupon(order, newlyLinked, session);
       order.set('shippingAddress', verified.shipping);
       order.set('billingAddress', verified.billing);
       order.fastrrToken = undefined;

@@ -27,6 +27,7 @@ import {
   assertCanSignIn, canSignIn, detachUnprovenEmail, emailLinkValue, endAllSessions, hasProvenPhone, isDeletedAccount,
   readEmailLink, releaseDeletedIdentity, takeOverUnprovenAccount
 } from './account-access.js';
+import { carryCouponUses } from './coupon-redemption.service.js';
 
 export interface AuthTokens { accessToken: string; refreshToken: string; }
 export interface AuthUserDto { id: string; name: string; email: string; role: string; isVerified: boolean; avatar?: string; phone?: string; whatsappNumber?: string; profileIncomplete?: boolean; }
@@ -204,7 +205,9 @@ export const AuthService = {
     const email = normalizeEmail(input.email);
     const existingProvider = await AuthProviderModel.findOne({ provider: 'google', providerUserId: input.providerUserId });
     let existingUser = existingProvider ? await UserModel.findById(existingProvider.user) : null;
+    let deletedAccountId: string | undefined;
     if (existingUser && isDeletedAccount(existingUser)) {
+      deletedAccountId = String(existingUser._id);
       await releaseDeletedIdentity(existingUser);
       existingUser = null;
     }
@@ -220,6 +223,7 @@ export const AuthService = {
       }
     }
     const user = existingUser ?? await UserModel.create({ name: sanitizeString(input.name), email, avatar: input.avatar, passwordHash: await bcrypt.hash(randomToken(), 12), isVerified: true, emailVerifiedAt: new Date(), status: 'active' });
+    if (deletedAccountId) await carryCouponUses(deletedAccountId, String(user._id));
     await AuthProviderModel.findOneAndUpdate({ provider: 'google', providerUserId: input.providerUserId }, { user: user._id, provider: 'google', providerUserId: input.providerUserId, providerEmail: email, isVerified: true, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
     await ensureEmailProvider(String(user._id), user.email, true);
     const payload: AccessTokenPayload = { userId: String(user._id), email: user.email, role: user.role };
@@ -333,12 +337,15 @@ export const AuthService = {
     const existingProvider = await AuthProviderModel.findOne(providerQuery);
     let existingUser = existingProvider ? await UserModel.findById(existingProvider.user) : null;
     existingUser ??= await UserModel.findOne({ $or: [{ phone }, { whatsappNumber: phone }] });
+    let deletedAccountId: string | undefined;
     if (existingUser && isDeletedAccount(existingUser)) {
+      deletedAccountId = String(existingUser._id);
       await releaseDeletedIdentity(existingUser);
       existingUser = null;
     }
     if (existingUser) assertCanSignIn(existingUser);
     const user = existingUser ?? await UserModel.create({ name: 'Cruisin Member', email: phoneEmail(phone), phone, whatsappNumber: phone, passwordHash: await bcrypt.hash(randomToken(), 12), isVerified: true, phoneVerifiedAt: new Date(), status: 'active' });
+    if (deletedAccountId) await carryCouponUses(deletedAccountId, String(user._id));
     await AuthProviderModel.findOneAndUpdate(providerQuery, { user: user._id, provider, providerPhone: phone, isVerified: true, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
     const payload: AccessTokenPayload = { userId: String(user._id), email: user.email, role: user.role };
     const tokens = await issueTokens(payload, context);

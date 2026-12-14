@@ -32,12 +32,27 @@ const historicalUses = async (customerId: string, couponCode: string, session?: 
   return await query;
 };
 
-export const couponUsesForCustomer = async (customerId: string, coupon: CouponForRedemption): Promise<number> => {
-  const [counter, legacyUses] = await Promise.all([
-    CouponUsageCounterModel.findOne({ customer: customerId, coupon: coupon._id }).select('usedCount').lean(),
-    historicalUses(customerId, coupon.code)
-  ]);
+export const couponUsesForCustomer = async (customerId: string, coupon: CouponForRedemption, session?: ClientSession): Promise<number> => {
+  // One after the other: a transaction does not run operations in parallel.
+  const counter = await CouponUsageCounterModel.findOne({ customer: customerId, coupon: coupon._id }).select('usedCount').session(session ?? null).lean();
+  const legacyUses = await historicalUses(customerId, coupon.code, session);
   return Math.max(counter?.usedCount ?? 0, legacyUses);
+};
+
+/** Codes already used on a deleted account stay used on the account its owner starts next. */
+export const carryCouponUses = async (fromCustomerId: string, toCustomerId: string): Promise<void> => {
+  const codes = await OrderModel.distinct('couponCode', {
+    user: fromCustomerId, orderStatus: { $ne: 'cancelled' }, paymentStatus: { $nin: ['failed', 'cancelled'] }
+  });
+  const coupons = await CouponModel.find({ code: { $in: codes.filter(Boolean) } });
+  for (const coupon of coupons) {
+    const used = await couponUsesForCustomer(fromCustomerId, coupon);
+    await CouponUsageCounterModel.updateOne(
+      { customer: toCustomerId, coupon: coupon._id },
+      { $max: { usedCount: used, nextSequence: used }, $setOnInsert: { limitSnapshot: couponUserUsageLimit(coupon) } },
+      { upsert: true }
+    );
+  }
 };
 
 export const assertCouponCustomerEligible = async (customerId: string, coupon: CouponForRedemption): Promise<void> => {

@@ -1,8 +1,11 @@
 import bcrypt from 'bcryptjs';
-import mongoose from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { RequestHandler } from 'express';
 import { AuthProviderModel } from '../models/auth-provider.model.js';
+import { CouponModel } from '../models/coupon.model.js';
+import { CouponUsageCounterModel } from '../models/coupon-usage-counter.model.js';
+import { OrderModel } from '../models/order.model.js';
 import { OtpModel } from '../models/otp.model.js';
 import { UserModel } from '../models/user.model.js';
 
@@ -17,6 +20,7 @@ Object.assign(process.env, {
 let AuthService: typeof import('./auth.service.js').AuthService;
 let UserService: typeof import('./user.service.js').UserService;
 let requireAuth: RequestHandler;
+let couponUsesForCustomer: typeof import('./coupon-redemption.service.js').couponUsesForCustomer;
 
 const run = Date.now().toString(36);
 let counter = 0;
@@ -47,6 +51,7 @@ beforeAll(async () => {
   ({ AuthService } = await import('./auth.service.js'));
   ({ UserService } = await import('./user.service.js'));
   ({ requireAuth } = await import('../middleware/auth.middleware.js'));
+  ({ couponUsesForCustomer } = await import('./coupon-redemption.service.js'));
   await mongoose.connect(process.env.MONGODB_URI!);
   await Promise.all([UserModel.init(), AuthProviderModel.init(), OtpModel.init()]);
 });
@@ -110,6 +115,17 @@ describe('removed staff lose access', () => {
     const again = await AuthService.verifyOtp({ requestId: await otpFor(account.phone, '333333'), otp: '333333' });
     expect(again.user.id).not.toBe(account.id);
     expect((await UserModel.findById(account.id))?.status).toBe('deleted');
+  });
+
+  it('keeps a used coupon used after its owner deletes the account and returns', async () => {
+    const account = await phoneAccount();
+    const code = unique('RETURNING').toUpperCase();
+    const coupon = await CouponModel.create({ code, type: 'percentage', value: 10, validFrom: new Date(Date.now() - 60_000), validUntil: new Date(Date.now() + 600_000) });
+    await OrderModel.collection.insertOne({ user: new Types.ObjectId(account.id), couponCode: code, orderStatus: 'delivered', paymentStatus: 'paid', orderNumber: unique('CR-CARRY'), checkoutIdempotencyKey: unique('key') });
+    await AuthService.deleteMe(account.id);
+    const again = await AuthService.verifyOtp({ requestId: await otpFor(account.phone, '666666'), otp: '666666' });
+    expect(await couponUsesForCustomer(again.user.id, coupon)).toBe(1);
+    await Promise.all([CouponModel.deleteOne({ _id: coupon._id }), OrderModel.collection.deleteMany({ couponCode: code }), CouponUsageCounterModel.deleteMany({ coupon: coupon._id })]);
   });
 });
 
