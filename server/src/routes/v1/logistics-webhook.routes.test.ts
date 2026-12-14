@@ -76,4 +76,22 @@ describe('logistics webhook boundary', () => {
     expect(response.status).toBe(400);
     expect(processEvent).not.toHaveBeenCalled();
   });
+
+  it('accepts an update whose unknown fields arrive empty', async () => {
+    const response = await request(app).post('/webhooks/logistics-events').set('x-api-key', 'test-logistics-webhook-secret').send({
+      awb: 'MOCK123', current_status: 'In Transit', shipment_status: null, courier_name: null, order_id: '',
+      etd: '0000-00-00 00:00:00', pickup_scheduled_date: '', scans: null
+    });
+    expect(response.status).toBe(200);
+    expect(processEvent).toHaveBeenCalledWith({ awb: 'MOCK123', current_status: 'In Transit' });
+  });
+
+  it('keeps the usable scans of an update', async () => {
+    const response = await request(app).post('/webhooks/logistics-events').set('x-api-key', 'test-logistics-webhook-secret').send({
+      awb: 'MOCK123', current_status: 'In Transit',
+      scans: [{ date: '2026-12-14 10:00:00', status: 'In Transit', location: null }, { date: null, status: null }]
+    });
+    expect(response.status).toBe(200);
+    expect(processEvent).toHaveBeenCalledWith(expect.objectContaining({ scans: [{ date: '2026-12-14 10:00:00', status: 'In Transit' }] }));
+  });
 });

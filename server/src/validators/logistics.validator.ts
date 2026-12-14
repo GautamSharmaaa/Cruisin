@@ -90,7 +90,28 @@ const providerTimestampSchema = z
     "Invalid provider timestamp",
   );
 
-export const logisticsWebhookSchema = z
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const withoutBlanks = (record: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(record).filter(([, value]) => value !== null && value !== ""));
+// Shiprocket sends null or "" for anything it does not know yet. Those mean "not given" and
+// must not throw away the status update that came with them.
+const cleanWebhookBody = (body: unknown): unknown => {
+  if (!isRecord(body)) return body;
+  const cleaned = withoutBlanks(body);
+  for (const key of ["etd", "pickup_scheduled_date"]) {
+    const value = cleaned[key];
+    if (typeof value === "string" && Number.isNaN(Date.parse(value))) delete cleaned[key];
+  }
+  if (Array.isArray(cleaned.scans)) {
+    cleaned.scans = cleaned.scans
+      .map((scan) => (isRecord(scan) ? withoutBlanks(scan) : scan))
+      .filter((scan) => !isRecord(scan) || (scan.date !== undefined && scan.status !== undefined));
+  }
+  return cleaned;
+};
+
+const logisticsWebhookFields = z
   .object({
     awb: z.union([z.string(), z.number()]).optional(),
     awb_code: z.union([z.string(), z.number()]).optional(),
@@ -149,6 +170,8 @@ export const logisticsWebhookSchema = z
       });
     }
   });
+
+export const logisticsWebhookSchema = z.preprocess(cleanWebhookBody, logisticsWebhookFields);
 
 export const returnRequestSchema = z
   .object({
