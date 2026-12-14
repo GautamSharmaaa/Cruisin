@@ -114,6 +114,7 @@ const orderSchema = new Schema(
     fastrrGuestClaimHash: { type: String, select: false },
     fastrrGuestClaimedAt: { type: Date, select: false },
     checkoutVisitorHash: { type: String, select: false },
+    requestFence: { type: Number, select: false },
     paymentStatus: { type: String, enum: ['pending', 'authorized', 'paid', 'failed', 'partially_paid', 'cod_pending', 'cod_collected', 'refunded', 'partially_refunded', 'cancelled'], default: 'pending', index: true },
     orderStatus: { type: String, enum: ['pending', 'placed', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled', 'returned'], default: 'pending', index: true },
     fulfillmentStatus: { type: String, enum: ['unfulfilled', 'pending_logistics', 'ready_to_ship', 'partially_fulfilled', 'fulfilled', 'logistics_error', 'cancelled', 'returned'], default: 'unfulfilled', index: true },
@@ -168,6 +169,7 @@ const removePrivateMeta = (_document: unknown, result: Record<string, unknown>):
   delete result.fastrrGuestClaimHash;
   delete result.fastrrGuestClaimedAt;
   delete result.checkoutVisitorHash;
+  delete result.requestFence;
   return result;
 };
 orderSchema.set('toJSON', { transform: removePrivateMeta });

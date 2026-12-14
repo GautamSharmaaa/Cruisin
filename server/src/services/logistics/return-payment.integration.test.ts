@@ -203,4 +203,39 @@ describe('prepaid return handling fee', () => {
     customerView = await ReturnExchangeService.mine(String(customerId)) as typeof customerView;
     expect(customerView.returns.find((request) => request._id === created.request.id)).toMatchObject({ manualTransferReference: 'UTR-COD-REFUND-001', refundDestination: { maskedDetails: 'c******@upi', upiId: 'customer.refund@upi', submittedByRole: 'admin' } });
   });
+
+  const freshDeliveredOrder = async (label: string): Promise<string> => {
+    const order = await OrderModel.create({
+      user: customerId, shippingAddress: address, billingAddress: address, paymentMethod: 'razorpay', paymentMode: 'online', paymentProvider: 'razorpay',
+      paymentStatus: 'paid', razorpayPaymentId: 'pay_' + label, orderStatus: 'delivered', fulfillmentStatus: 'fulfilled', orderNumber: `CR-${marker}-${label}`,
+      subtotal: 900, tax: 0, shipping: 0, discount: 0, codFee: 0, total: 900, amountPaid: 900, amountDue: 0, stockReserved: true,
+      items: [{ product: productId, variant: firstVariantId, title: marker, sku: `${marker}-M`, size: 'M', color: 'Black', quantity: 1, price: 900, image: 'https://example.invalid/m.jpg' }]
+    });
+    await ShipmentModel.create({ order: order._id, shipmentType: 'forward', sourceOrderId: order.orderNumber, pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}:${label}` });
+    return String(order._id);
+  };
+  const returnOf = (order: string, idempotencyKey: string = crypto.randomUUID()) => ReturnExchangeService.createReturn(String(customerId), {
+    orderId: order, items: [{ variantId: firstVariantId, quantity: 1 }], reason: 'wrong_size_fit', details: '', evidence: evidence(customerId), idempotencyKey
+  }) as Promise<{ request: { id: string } }>;
+
+  it('accepts one request for an item however many returns and exchanges arrive together', async () => {
+    const order = await freshDeliveredOrder('PARALLEL');
+    const exchange = () => ReturnExchangeService.createExchange(String(customerId), {
+      orderId: order, variantId: firstVariantId, requestedVariantId: secondVariantId, quantity: 1, idempotencyKey: crypto.randomUUID()
+    });
+    const results = await Promise.allSettled([
+      ...Array.from({ length: 10 }, () => returnOf(order)),
+      ...Array.from({ length: 10 }, () => exchange())
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(await ReturnRequestModel.countDocuments({ order }) + await ExchangeRequestModel.countDocuments({ order })).toBe(1);
+  });
+
+  it('answers the same attempt sent twice at once with one request', async () => {
+    const order = await freshDeliveredOrder('DOUBLE');
+    const key = crypto.randomUUID();
+    const [first, second] = await Promise.all([returnOf(order, key), returnOf(order, key)]);
+    expect(second.request.id).toBe(first.request.id);
+    expect(await ReturnRequestModel.countDocuments({ order })).toBe(1);
+  });
 });

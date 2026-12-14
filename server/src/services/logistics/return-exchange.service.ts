@@ -4,7 +4,7 @@ import {withMongoTransaction} from '../../utils/mongo-transaction.js';
 import {recordOrderStockMovement} from '../inventory-operations.service.js';
 // Governed by .rules v1.0
 import crypto from 'node:crypto';
-import { Types, type HydratedDocument } from 'mongoose';
+import { Types, type ClientSession, type HydratedDocument } from 'mongoose';
 import { env } from '../../config/env.js';
 import { logisticsConfig } from '../../config/logistics.js';
 import { ExchangeRequestModel } from '../../models/exchange-request.model.js';
@@ -86,6 +86,32 @@ const orderItem = (order: { items: Array<{ product: unknown; variant: unknown; s
   const item = order.items.find((candidate) => String(candidate.variant) === variantId);
   if (!item) throw new ApiError(400, 'Selected item is not part of this order');
   return item;
+};
+
+/**
+ * Return and exchange requests for one order are made one at a time, so each one sees what the others have
+ * already claimed. Writing to the order first makes a parallel request wait and then read again.
+ */
+const oneRequestAtATime = <T>(orderId: unknown, work: (session?: ClientSession) => Promise<T>): Promise<T> => (
+  withMongoTransaction(async (session) => {
+    await OrderModel.updateOne({ _id: orderId }, { $inc: { requestFence: 1 } }, { session, timestamps: false });
+    return work(session);
+  })
+);
+
+/** Units of each variant already held by open return or exchange requests on the order. */
+const claimedUnits = async (orderId: unknown, session?: ClientSession): Promise<Map<string, number>> => {
+  // One after the other: a transaction does not run operations in parallel.
+  const returns = await ReturnRequestModel.find({ order: orderId, status: { $nin: ['rejected', 'closed'] } }).select('item items').session(session ?? null).lean();
+  const exchanges = await ExchangeRequestModel.find({ order: orderId, status: { $nin: ['rejected', 'closed'] } }).select('originalItem').session(session ?? null).lean();
+  const claimed = new Map<string, number>();
+  const add = (variant: unknown, quantity: number): void => { claimed.set(String(variant), (claimed.get(String(variant)) ?? 0) + quantity); };
+  for (const request of returns) {
+    const items = request.items?.length ? request.items : request.item ? [request.item] : [];
+    for (const item of items) add(item.variant, item.quantity);
+  }
+  for (const request of exchanges) if (request.originalItem) add(request.originalItem.variant, request.originalItem.quantity);
+  return claimed;
 };
 
 const loadProductVariant = async (productId: unknown, variantId: unknown) => {
@@ -576,17 +602,8 @@ export const ReturnExchangeService = {
     const order = await assertDeliveredOrder(input.orderId, customerId);
     const uniqueVariants = new Set(input.items.map((item) => item.variantId));
     if (uniqueVariants.size !== input.items.length) throw new ApiError(400, 'Each order item may appear only once in a return request');
-    const [activeReturns, activeExchanges] = await Promise.all([
-      ReturnRequestModel.find({ order: order._id, status: { $nin: ['rejected', 'closed'] } }).select('item items').lean(),
-      ExchangeRequestModel.find({ order: order._id, status: { $nin: ['rejected', 'closed'] } }).select('originalItem').lean()
-    ]);
     const selected = input.items.map(({ variantId, quantity }) => {
       const item = orderItem(order, variantId);
-      const alreadyRequested = activeReturns.reduce((sum, request) => {
-        const requestItems = request.items?.length ? request.items : request.item ? [request.item] : [];
-        return sum + requestItems.filter((candidate) => String(candidate.variant) === variantId).reduce((itemSum, candidate) => itemSum + candidate.quantity, 0);
-      }, 0) + activeExchanges.reduce((sum, request) => String(request.originalItem?.variant) === variantId ? sum + (request.originalItem?.quantity ?? 0) : sum, 0);
-      if (quantity > item.quantity - alreadyRequested) throw new ApiError(409, 'Return quantity exceeds the remaining eligible quantity');
       return { product: item.product, variant: item.variant, sku: item.sku, title: item.title, size: item.size ?? undefined, color: item.color ?? undefined, quantity };
     });
     const evidence = input.evidence.map((photo) => UploadService.validateReturnEvidence(photo, customerId));
@@ -599,21 +616,31 @@ export const ReturnExchangeService = {
     if (productRefundAmount <= 0) throw new ApiError(409, 'The selected items do not have a refundable product value');
     let request: HydratedDocument<ReturnRequestDocument>;
     try {
-      request = await ReturnRequestModel.create({
-      requestNumber: requestNumber('RET'),
-      order: order._id,
-      customer: objectId(customerId),
-      item: selected[0],
-      items: selected,
-      reason: input.reason,
-      details: input.details,
-      evidence,
-      status: 'payment_pending',
-      handlingFee: env.RETURN_HANDLING_FEE,
-      handlingFeePaymentStatus: 'pending',
-      productRefundAmount,
-      idempotencyKey: input.idempotencyKey,
-      history: [{ action: 'payment_initialized', note: 'Return details validated; payment required' }]
+      request = await oneRequestAtATime(order._id, async (session) => {
+        // The same attempt sent twice is one request, not a second claim.
+        const raced = await ReturnRequestModel.findOne({ idempotencyKey: input.idempotencyKey, customer: objectId(customerId) }).session(session ?? null);
+        if (raced) return raced;
+        const claimed = await claimedUnits(order._id, session);
+        for (const { variantId, quantity } of input.items) {
+          if (quantity > orderItem(order, variantId).quantity - (claimed.get(variantId) ?? 0)) throw new ApiError(409, 'Return quantity exceeds the remaining eligible quantity');
+        }
+        const [created] = await ReturnRequestModel.create([{
+          requestNumber: requestNumber('RET'),
+          order: order._id,
+          customer: objectId(customerId),
+          item: selected[0],
+          items: selected,
+          reason: input.reason,
+          details: input.details,
+          evidence,
+          status: 'payment_pending',
+          handlingFee: env.RETURN_HANDLING_FEE,
+          handlingFeePaymentStatus: 'pending',
+          productRefundAmount,
+          idempotencyKey: input.idempotencyKey,
+          history: [{ action: 'payment_initialized', note: 'Return details validated; payment required' }]
+        }], { session });
+        return created!;
       });
     } catch (error: unknown) {
       if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: number }).code === 11000) {
@@ -685,31 +712,29 @@ export const ReturnExchangeService = {
     }
     const order = await assertDeliveredOrder(input.orderId, customerId);
     const item = orderItem(order, input.variantId);
-    const [activeReturns, activeExchanges] = await Promise.all([
-      ReturnRequestModel.find({ order: order._id, status: { $nin: ['rejected', 'closed'] } }).select('item items').lean(),
-      ExchangeRequestModel.find({ order: order._id, status: { $nin: ['rejected', 'closed'] } }).select('originalItem').lean()
-    ]);
-    const alreadyRequested = activeReturns.reduce((sum, activeReturn) => {
-      const items = activeReturn.items?.length ? activeReturn.items : activeReturn.item ? [activeReturn.item] : [];
-      return sum + items.filter((candidate) => String(candidate.variant) === input.variantId).reduce((itemSum, candidate) => itemSum + candidate.quantity, 0);
-    }, 0) + activeExchanges.reduce((sum, activeExchange) => String(activeExchange.originalItem?.variant) === input.variantId ? sum + (activeExchange.originalItem?.quantity ?? 0) : sum, 0);
-    if (input.quantity > item.quantity - alreadyRequested) throw new ApiError(409, 'Exchange quantity exceeds the remaining eligible quantity');
     const { product, variant } = await loadProductVariant(item.product, input.requestedVariantId);
     if (variant.stock < input.quantity || variant.enabled === false) throw new ApiError(409, 'Requested replacement is out of stock');
-    const request = await ExchangeRequestModel.create({
-      requestNumber: requestNumber('EXC'),
-      order: order._id,
-      customer: objectId(customerId),
-      originalItem: { product: item.product, variant: item.variant, sku: item.sku, quantity: input.quantity },
-      requestedVariant: variant._id,
-      requestedSku: variant.sku,
-      additionalAmount: Math.max(0, (variant.priceOverride ?? variant.price) - item.price) * input.quantity,
-      refundDifference: Math.max(0, item.price - (variant.priceOverride ?? variant.price)) * input.quantity,
-      handlingFee: env.RETURN_HANDLING_FEE,
-      handlingFeePaymentStatus: 'pending',
-      status: 'payment_pending',
-      idempotencyKey: input.idempotencyKey,
-      history: [{ action: 'payment_initialized', note: `Exchange details validated; payment required for ${product.title} / ${variant.sku}` }]
+    const request = await oneRequestAtATime(order._id, async (session) => {
+      const raced = await ExchangeRequestModel.findOne({ idempotencyKey: input.idempotencyKey, customer: objectId(customerId) }).session(session ?? null);
+      if (raced) return raced;
+      const claimed = await claimedUnits(order._id, session);
+      if (input.quantity > item.quantity - (claimed.get(input.variantId) ?? 0)) throw new ApiError(409, 'Exchange quantity exceeds the remaining eligible quantity');
+      const [created] = await ExchangeRequestModel.create([{
+        requestNumber: requestNumber('EXC'),
+        order: order._id,
+        customer: objectId(customerId),
+        originalItem: { product: item.product, variant: item.variant, sku: item.sku, quantity: input.quantity },
+        requestedVariant: variant._id,
+        requestedSku: variant.sku,
+        additionalAmount: Math.max(0, (variant.priceOverride ?? variant.price) - item.price) * input.quantity,
+        refundDifference: Math.max(0, item.price - (variant.priceOverride ?? variant.price)) * input.quantity,
+        handlingFee: env.RETURN_HANDLING_FEE,
+        handlingFeePaymentStatus: 'pending',
+        status: 'payment_pending',
+        idempotencyKey: input.idempotencyKey,
+        history: [{ action: 'payment_initialized', note: `Exchange details validated; payment required for ${product.title} / ${variant.sku}` }]
+      }], { session });
+      return created!;
     });
     return initializeExchangePayment(request);
   },
