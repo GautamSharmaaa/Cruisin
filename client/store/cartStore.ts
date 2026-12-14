@@ -2,7 +2,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { isAssistedWindow } from '@/lib/access-token';
-import { availableVariantStock, stockBoundQuantity } from '@/lib/cart-quantity';
+import { maxBagQuantity, stockBoundQuantity } from '@/lib/cart-quantity';
 import { enqueueCartMutation, toAuthoritativeCartState, type ServerCart } from '@/lib/server-cart';
 import { trackStorefrontActivity } from '@/lib/storefront-activity';
 import type { Product } from '@/types/product.types';
@@ -23,7 +23,7 @@ export const useCartStore = create<CartState>()(persist((set, get) => ({
     let mutation: { kind: 'add' | 'update'; quantity: number } | undefined;
     let previousQuantity = 0;
     set((state) => {
-      const stock = availableVariantStock(item.product, item.variantId);
+      const stock = maxBagQuantity(item.product, item.variantId);
       if (stock <= 0 || !Number.isFinite(item.quantity) || item.quantity <= 0) return { isOpen: true };
       const existing = state.items.find((entry) => entry.product.id === item.product.id && entry.variantId === item.variantId);
       previousQuantity = existing?.quantity ?? 0;
@@ -62,7 +62,7 @@ export const useCartStore = create<CartState>()(persist((set, get) => ({
     set((state) => ({
       items: state.items.flatMap((item) => {
         if (item.product.id !== productId || item.variantId !== variantId) return [item];
-        const bounded = stockBoundQuantity(quantity, availableVariantStock(item.product, item.variantId));
+        const bounded = stockBoundQuantity(quantity, maxBagQuantity(item.product, item.variantId));
         if (bounded <= 0) { removed = true; return []; }
         nextQuantity = bounded;
         return [{ ...item, quantity: bounded }];

@@ -12,7 +12,8 @@ import { allowedBrowserOrigins } from './config/origins.js';
 import { redis } from './config/redis.js';
 import { errorHandler } from './middleware/error.middleware.js';
 import { mongoSanitizeMiddleware } from './middleware/mongo-sanitize.middleware.js';
-import { generalLimiter } from './middleware/rate-limit.middleware.js';
+import { generalLimiter, mediaLimiter } from './middleware/rate-limit.middleware.js';
+import { clientAddress } from './middleware/client-address.middleware.js';
 import { requestPerformanceMiddleware } from './middleware/request-performance.middleware.js';
 import { v1Router } from './routes/v1/index.js';
 import { ApiError } from './utils/api-error.js';
@@ -23,6 +24,7 @@ export const createApp = (): Express => {
   const app = express();
   morgan.token('safe-path', (req) => req.url?.split('?')[0] ?? '-');
   app.set('trust proxy', env.TRUST_PROXY);
+  app.use(clientAddress);
   app.use((req,_res,next)=>stockActorContext.run({request:req},next));
   if (env.SENTRY_DSN) Sentry.init({ dsn: env.SENTRY_DSN, environment: env.APP_ENV });
   app.use(helmet({ contentSecurityPolicy: env.NODE_ENV === 'production' ? { directives: { defaultSrc: ["'self'"], imgSrc: ["'self'", 'data:', 'https://res.cloudinary.com'], scriptSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"], connectSrc: ["'self'", env.CLIENT_URL, env.ADMIN_URL] } } : false }));
@@ -45,18 +47,15 @@ export const createApp = (): Express => {
       res.status(503).json(new ApiResponse({ status: 'not_ready' }, 'API dependencies unavailable', ['Dependency health check failed']));
     }
   });
-  // Temporary: shows one request's own address headers, to set up per-visitor limits. Removed in the next release.
-  app.get('/api/v1/zz-forwarding', (req, res) => {
-    if (req.get('x-cruisin-probe') !== '53bddeaa0d39ac9bc732b2f5a1570e3f') { res.status(404).end(); return; }
-    res.json({ socket: req.socket.remoteAddress, ip: req.ip, forwarded: req.get('x-forwarded-for') ?? null, realIp: req.get('x-real-ip') ?? null, cloudflare: req.get('cf-connecting-ip') ?? null });
-  });
   app.use('/api/v1', (req, res, next) => {
     if (env.APP_ENV !== 'production' && /webhooks?/.test(req.path)) {
       res.status(403).json(new ApiResponse(null, 'Webhooks disabled in nonproduction'));
       return;
     }
     next();
-  }, generalLimiter, v1Router);
+  }, generalLimiter);
+  app.use('/api/v1/media', mediaLimiter);
+  app.use('/api/v1', v1Router);
   app.use((_req, _res, next) => { next(new ApiError(404, 'Route not found')); });
   app.use(errorHandler);
   return app;

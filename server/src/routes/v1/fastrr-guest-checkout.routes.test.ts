@@ -72,7 +72,7 @@ describe('signed-out Fastrr checkout routes', () => {
     expect(cookie).toContain('fastrrCheckoutClaim=' + claim);
     expect(cookie).toContain('HttpOnly');
     expect(cookie).toContain('Path=/api/v1/fastrr/checkout');
-    expect(services.startFastrrGuest).toHaveBeenCalledWith('guest-browser-123', undefined, expect.objectContaining({ expectedCartVersion: 2 }));
+    expect(services.startFastrrGuest).toHaveBeenCalledWith('guest-browser-123', undefined, expect.objectContaining({ expectedCartVersion: 2 }), expect.any(String));
   });
 
   it('needs the guest bag ID', async () => {

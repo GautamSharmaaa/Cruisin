@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { AuthController } from '../../controllers/auth.controller.js';
 import { requireAuth } from '../../middleware/auth.middleware.js';
 import { requireBrowserOrigin } from '../../middleware/browser-origin.middleware.js';
-import { authLimiter, otpRequestLimiter, otpVerifyLimiter } from '../../middleware/rate-limit.middleware.js';
+import { authLimiter, loginAccountLimiter, otpRequestCeiling, otpRequestLimiter, otpVerifyLimiter, refreshLimiter } from '../../middleware/rate-limit.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 import { addressBookSchema, addressSchema, forgotPasswordSchema, googleLoginSchema, loginSchema, otpRequestSchema, otpVerifySchema, passwordChangeSchema, preferenceSchema, profileUpdateSchema, refreshSchema, registerSchema, resetPasswordSchema, verifyEmailSchema } from '../../validators/auth.validator.js';
 import { idParamSchema } from '../../validators/common.validator.js';
@@ -20,15 +20,15 @@ authRouter.use('/fastrr', (req, _res, next) => {
   }
   next();
 });
-authRouter.post('/fastrr/request', otpRequestLimiter, validate({ body: fastrrOtpRequestSchema }), AuthController.requestFastrrOtp);
+authRouter.post('/fastrr/request', otpRequestLimiter, otpRequestCeiling, validate({ body: fastrrOtpRequestSchema }), AuthController.requestFastrrOtp);
 authRouter.post('/fastrr/verify', otpVerifyLimiter, validate({ body: fastrrOtpVerifySchema }), AuthController.verifyFastrrOtp);
 authRouter.post('/register', authLimiter, validate({ body: registerSchema }), AuthController.register);
-authRouter.post('/login', authLimiter, requireBrowserOrigin, validate({ body: loginSchema }), AuthController.login);
-authRouter.post('/refresh', authLimiter, requireBrowserOrigin, validate({ body: refreshSchema }), AuthController.refresh);
+authRouter.post('/login', authLimiter, requireBrowserOrigin, validate({ body: loginSchema }), loginAccountLimiter, AuthController.login);
+authRouter.post('/refresh', refreshLimiter, requireBrowserOrigin, validate({ body: refreshSchema }), AuthController.refresh);
 authRouter.post('/logout', requireBrowserOrigin, AuthController.logout);
 authRouter.post('/google', authLimiter, requireBrowserOrigin, validate({ body: googleLoginSchema }), AuthController.googleLogin);
 authRouter.post('/google/admin', authLimiter, requireBrowserOrigin, validate({ body: googleLoginSchema }), AuthController.adminGoogleLogin);
-authRouter.post('/otp/request', otpRequestLimiter, validate({ body: otpRequestSchema }), AuthController.requestOtp);
+authRouter.post('/otp/request', otpRequestLimiter, otpRequestCeiling, validate({ body: otpRequestSchema }), AuthController.requestOtp);
 authRouter.post('/otp/verify', otpVerifyLimiter, requireBrowserOrigin, validate({ body: otpVerifySchema }), AuthController.verifyOtp);
 authRouter.post('/verify-email', authLimiter, validate({ body: verifyEmailSchema }), AuthController.verifyEmail);
 authRouter.post('/forgot-pw', authLimiter, validate({ body: forgotPasswordSchema }), AuthController.forgotPassword);

@@ -4,7 +4,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { COPY } from '@/constants/copy';
-import { availableVariantStock } from '@/lib/cart-quantity';
+import { availableVariantStock, maxBagQuantity } from '@/lib/cart-quantity';
 import { formatPrice } from '@/lib/utils';
 import { SafeImage } from '@/components/shared/safe-image';
 import { useCartStore, type CartItem as CartItemType } from '@/store/cartStore';
@@ -16,10 +16,12 @@ export function CartItem({ item, priority = false }: CartItemProps): ReactNode {
   const variant = item.product.variants.find((candidate) => candidate.id === item.variantId);
   const image = variant?.images[0] ?? item.product.images[0];
   const stock = availableVariantStock(item.product, item.variantId);
-  const atStockLimit = stock <= 0 || item.quantity >= stock;
+  const limit = maxBagQuantity(item.product, item.variantId);
+  const atStockLimit = stock <= 0 || item.quantity >= limit;
+  const limitMessage = stock > limit ? COPY.cart.sizeLimit : COPY.cart.stockLimit;
   useEffect(() => {
-    if (item.quantity > stock) updateQuantity(item.product.id, item.variantId, stock);
-  }, [item.product.id, item.quantity, item.variantId, stock, updateQuantity]);
+    if (item.quantity > limit) updateQuantity(item.product.id, item.variantId, limit);
+  }, [item.product.id, item.quantity, item.variantId, limit, updateQuantity]);
   return <article className="grid min-w-0 grid-cols-[136px_minmax(0,1fr)] gap-4 border-b border-border-subtle py-4 last:border-b-0 sm:grid-cols-[140px_minmax(0,1fr)] md:grid-cols-[140px_minmax(0,1fr)] md:gap-4 md:py-4">
     <div className="relative aspect-[3/4] overflow-hidden bg-background-elevated"><SafeImage src={image?.url ?? '/cruisin-image-fallback.svg'} alt={image?.alt ?? item.product.title} fill sizes="(min-width:640px) 140px, 136px" className="object-cover" priority={priority} /></div>
     <div className="min-w-0">
@@ -34,10 +36,10 @@ export function CartItem({ item, priority = false }: CartItemProps): ReactNode {
       <div className="mt-3 flex flex-wrap items-center gap-2 md:mt-5 md:gap-3">
         <Button variant="secondary" className="h-9 w-9 px-0 text-base md:h-12 md:w-12 md:text-lg" aria-label={`Decrease ${item.product.title} ${item.color} ${item.size} quantity`} onClick={() => updateQuantity(item.product.id, item.variantId, item.quantity - 1)}>-</Button>
         <span className="min-w-6 text-center text-sm md:min-w-8 md:text-base" aria-label={`Quantity ${item.quantity}`}>{item.quantity}</span>
-        <Button variant="secondary" className="h-9 w-9 px-0 text-base md:h-12 md:w-12 md:text-lg" disabled={atStockLimit} title={atStockLimit ? COPY.cart.stockLimit : undefined} aria-label={`Increase ${item.product.title} ${item.color} ${item.size} quantity`} onClick={() => updateQuantity(item.product.id, item.variantId, item.quantity + 1)}>+</Button>
+        <Button variant="secondary" className="h-9 w-9 px-0 text-base md:h-12 md:w-12 md:text-lg" disabled={atStockLimit} title={atStockLimit ? limitMessage : undefined} aria-label={`Increase ${item.product.title} ${item.color} ${item.size} quantity`} onClick={() => updateQuantity(item.product.id, item.variantId, item.quantity + 1)}>+</Button>
       </div>
       <Button variant="ghost" className="mt-1 h-9 w-fit min-w-0 justify-start px-0 text-left text-[9px] uppercase tracking-[0.16em] text-text-muted underline underline-offset-4 md:mt-3 md:h-10 md:text-[10px]" onClick={() => removeItem(item.product.id, item.variantId)}>{COPY.cart.remove}</Button>
-      {atStockLimit ? <p className="mt-2 text-xs text-warning" aria-live="polite">{COPY.cart.stockLimit}</p> : null}
+      {atStockLimit ? <p className="mt-2 text-xs text-warning" aria-live="polite">{limitMessage}</p> : null}
     </div>
   </article>;
 }

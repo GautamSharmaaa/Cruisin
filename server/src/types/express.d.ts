@@ -9,6 +9,8 @@ declare global {
       operationsPrincipal?: Principal;
       employeeSessionId?: string;
       sessionId?: string;
+      /** A read made by the shop's own server while rendering a page. */
+      serverRender?: boolean;
     }
   }
 }

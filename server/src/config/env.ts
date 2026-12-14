@@ -37,6 +37,10 @@ const envSchema = z.object({
   APP_ENV: z.enum(['development', 'staging', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(8000),
   TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+  // Shared with the shop and staff apps so the API can believe the visitor address they forward.
+  PROXY_SHARED_SECRET: z.preprocess((value) => value === '' ? undefined : value, z.string().min(32).optional()),
+  // Set by Railway itself; its edge is what makes the X-Real-IP header trustworthy.
+  RAILWAY_ENVIRONMENT_ID: optionalString,
   CLIENT_URL: z.string().url().default('http://localhost:3000'),
   STOREFRONT_ORIGIN_ALIAS: optionalString.refine((value) => {
     if (!value) return true;

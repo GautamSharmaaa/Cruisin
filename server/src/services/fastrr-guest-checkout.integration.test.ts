@@ -403,4 +403,50 @@ describe('signed-out Fastrr checkout', () => {
     await expect(OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'off-' + sessionId, expectedCartVersion: 2 }))
       .rejects.toMatchObject({ statusCode: 404 });
   });
+
+  async function sharedSize(stock: number) {
+    const variant = new Types.ObjectId();
+    const product = await ProductModel.create({
+      title: 'Limited size', slug: 'limited-size-' + variant, description: 'Test', richDescription: 'Test',
+      category: new Types.ObjectId(), basePrice: 1999,
+      variants: [{ _id: variant, sku: 'LIMIT-' + variant, size: 'M', color: 'Black', colorHex: '#000000', price: 1999, stock }]
+    });
+    products.push(product._id);
+    variants.push(String(variant));
+    provider.createSession.mockImplementation(async () => ({
+      token: 'guest-token', expires_at: new Date(Date.now() + 600_000).toISOString(), data: { order_id: new Types.ObjectId().toString() }
+    }));
+    /** A new browser session with its own bag of this size, asking to check out. */
+    const checkout = async (quantity: number, visitorIp: string) => {
+      const sessionId = 'guest-' + new Types.ObjectId().toString();
+      sessions.push(sessionId);
+      await CartModel.create({ sessionId, version: 2, expiresAt: new Date(Date.now() + 60_000), items: [{ product: product._id, variant, price: 1999, quantity }] });
+      return OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'limit-' + sessionId, expectedCartVersion: 2 }, visitorIp);
+    };
+    const left = async () => (await ProductModel.findById(product._id).lean())?.variants[0]?.stock;
+    return { checkout, left };
+  }
+
+  it('takes no more than five of one size in an order', async () => {
+    const { checkout, left } = await sharedSize(30);
+    await expect(checkout(6, '203.0.113.10')).rejects.toMatchObject({ statusCode: 409 });
+    expect(await left()).toBe(30);
+    await expect(checkout(5, '203.0.113.11')).resolves.toMatchObject({ state: 'pending' });
+    expect(await left()).toBe(25);
+  });
+
+  it('counts one visitor’s open checkouts together, whatever session they claim to be', async () => {
+    const { checkout, left } = await sharedSize(30);
+    await checkout(3, '203.0.113.20');
+    await expect(checkout(3, '203.0.113.20')).rejects.toMatchObject({ statusCode: 429 });
+    await expect(checkout(3, '203.0.113.21')).resolves.toMatchObject({ state: 'pending' });
+    expect(await left()).toBe(24);
+  });
+
+  it('counts checkouts that arrive together, including from one IPv6 network', async () => {
+    const { checkout, left } = await sharedSize(30);
+    const results = await Promise.allSettled([1, 2, 3, 4, 5].map(device => checkout(2, `2001:db8:1:2::${device}`)));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(2);
+    expect(await left()).toBe(26);
+  });
 });

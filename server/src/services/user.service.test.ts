@@ -1,7 +1,8 @@
 // Governed by .rules v1.0
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { userModel, orderModel } = vi.hoisted(() => ({
+const { userModel, orderModel, endAllSessions } = vi.hoisted(() => ({
+  endAllSessions: vi.fn(),
   userModel: {
     find: vi.fn(),
     countDocuments: vi.fn(),
@@ -16,6 +17,7 @@ const { userModel, orderModel } = vi.hoisted(() => ({
 
 vi.mock('../models/user.model.js', () => ({ UserModel: userModel }));
 vi.mock('../models/order.model.js', () => ({ OrderModel: orderModel }));
+vi.mock('./account-access.js', () => ({ endAllSessions }));
 
 const findByIdLean = (value: unknown) => ({ select: vi.fn().mockReturnThis(), lean: vi.fn().mockResolvedValue(value) });
 
@@ -45,6 +47,7 @@ describe('UserService admin updates', () => {
 
     await expect(UserService.update('user-1', { role: 'admin', isActive: true })).resolves.toBe(updated);
     expect(userModel.findByIdAndUpdate).toHaveBeenCalledWith('user-1', { role: 'admin', isActive: true }, { new: true, runValidators: true });
+    expect(endAllSessions).toHaveBeenCalledWith('user-1');
   });
 
   it('uses a legitimate checkout name, hides synthetic email, and reports net collected spend only', async () => {

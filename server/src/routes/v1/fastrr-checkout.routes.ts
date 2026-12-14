@@ -52,7 +52,7 @@ fastrrCheckoutRouter.post('/guest-session', fastrrGuestCheckoutLimiter, optional
   const { meta, ...input } = req.body;
   const { claim, ...result } = await OrderService.startFastrrGuest(req.sessionId, readGuestClaim(req), {
     ...input, metaAttribution: await captureMetaCheckout(req, meta)
-  });
+  }, req.ip);
   if (claim) res.cookie(guestClaimCookie, claim, { ...guestClaimCookieBase, maxAge: 24 * 60 * 60 * 1000 });
   res.set('Cache-Control', 'private, no-store').json(new ApiResponse(result, 'Checkout status loaded'));
 }));

@@ -3,6 +3,9 @@ import { recordOrderStockMovement } from './inventory-operations.service.js';
 import crypto from 'node:crypto';
 import mongoose,{ Types, type ClientSession } from 'mongoose';
 import { env } from '../config/env.js';
+import { visitorKey } from '../utils/client-address.js';
+import { sha256 } from '../utils/generate-token.js';
+import { redis } from '../config/redis.js';
 import { logisticsConfig } from '../config/logistics.js';
 import { CartModel } from '../models/cart.model.js';
 import { CouponModel } from '../models/coupon.model.js';
@@ -571,6 +574,45 @@ const rememberCheckoutCustomer = async (userId: string, address: AddressInput): 
 
 type HostedFastrrInput = Pick<CheckoutInput, 'expectedCartVersion' | 'couponCode' | 'idempotencyKey' | 'metaEventId' | 'metaAttribution'>;
 
+// Online orders are for personal use. The limits also stop one person from taking a size out of stock.
+const maxUnitsPerSize = 5;
+const maxUnitsPerOrder = 20;
+type Units = Array<{ variant: unknown; quantity: number }>;
+
+const exceededUnitLimit = (lines: Units): 'size' | 'order' | undefined => {
+  const bySize = new Map<string, number>();
+  for (const line of lines) bySize.set(String(line.variant), (bySize.get(String(line.variant)) ?? 0) + line.quantity);
+  if ([...bySize.values()].some((units) => units > maxUnitsPerSize)) return 'size';
+  return lines.reduce((sum, line) => sum + line.quantity, 0) > maxUnitsPerOrder ? 'order' : undefined;
+};
+
+const assertWithinOrderLimits = (lines: Units): void => {
+  const exceeded = exceededUnitLimit(lines);
+  if (exceeded === 'size') throw new ApiError(409, `You can order up to ${maxUnitsPerSize} of each size. Reduce the quantity to continue.`);
+  if (exceeded === 'order') throw new ApiError(409, `You can order up to ${maxUnitsPerOrder} items at a time. Remove some to continue.`);
+};
+
+/** Makes one visitor's signed-out checkouts take stock one at a time, so parallel requests are all counted. */
+const lockVisitorHolds = async (visitorHash: string): Promise<() => Promise<unknown>> => {
+  const key = 'fastrr-hold:' + visitorHash;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (await redis.setIfAbsent(key, '1', 15)) return () => redis.del(key);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new ApiError(429, 'Checkout is busy. Please try again in a moment.');
+};
+
+/** A signed-out visitor cannot get past the limits by opening more checkouts. */
+const assertVisitorHoldsWithinLimits = async (visitorHash: string, sessionId: string, items: Units): Promise<void> => {
+  const open = await OrderModel.find({
+    checkoutVisitorHash: visitorHash, fastrrGuestSessionId: { $ne: sessionId }, paymentProvider: 'fastrr',
+    orderStatus: 'pending', fastrrReview: { $ne: true }, paymentStatus: { $in: ['pending', 'authorized'] }, stockReserved: true
+  }).select('items.variant items.quantity').lean();
+  if (open.length && exceededUnitLimit([...items, ...open.flatMap((order) => order.items as unknown as Units)])) {
+    throw new ApiError(429, 'Other checkouts from your connection are still open. Finish one of them, or try again in a few minutes.');
+  }
+};
+
 const prepareCheckoutBag = async (userId: string, input: HostedFastrrInput, guestSessionId?: string) => {
   const cart = await recordPerformanceStage('cart.load', () => CartModel.findOne(guestSessionId ? { sessionId: guestSessionId, user: null } : { user: userId }).lean());
   if (!cart?.items.length) throw new ApiError(400, 'Cart is empty');
@@ -583,6 +625,7 @@ const prepareCheckoutBag = async (userId: string, input: HostedFastrrInput, gues
   ]);
   if (requestedCouponCode && !coupon) throw new ApiError(409, 'Coupon is no longer available');
   const items = pricedCart.items;
+  assertWithinOrderLimits(items);
   const subtotal = money(items.reduce((sum, item) => sum + item.price * item.quantity, 0));
   const couponResult = coupon ? await Promise.all([
     recordPerformanceStage('coupon.calculate', () => calculateCouponDiscount(coupon, items, pricedCart.products)),
@@ -1000,7 +1043,7 @@ export const OrderService = {
    * Opens Fastrr for a signed-out shopper, who verifies their phone once inside Fastrr. The browser gets a
    * one-time claim, kept in an httpOnly cookie, that signs it in after Fastrr confirms the order.
    */
-  async startFastrrGuest(sessionId: string, claim: string | undefined, input: HostedFastrrInput): Promise<{
+  async startFastrrGuest(sessionId: string, claim: string | undefined, input: HostedFastrrInput, visitorIp?: string): Promise<{
     orderId: string; state: FastrrCheckoutState; token?: string; claim?: string;
   }> {
     if (!canStartFastrrGuestCheckout()) throw new ApiError(404, 'Checkout is unavailable');
@@ -1040,7 +1083,10 @@ export const OrderService = {
     const providerItems = items.map((item, i) => ({ variantId: variantIds[i]!, quantity: item.quantity }));
     const orderId = new Types.ObjectId();
     const newClaim = crypto.randomBytes(32).toString('base64url');
+    const visitorHash = visitorIp ? sha256(visitorKey(visitorIp)) : undefined;
+    const unlock = visitorHash ? await lockVisitorHolds(visitorHash) : undefined;
     try {
+      if (visitorHash) await assertVisitorHoldsWithinLimits(visitorHash, sessionId, items);
       await withMongoTransaction(async session => {
         // One open checkout per guest bag, serialized on the bag itself.
         const locked = await CartModel.updateOne(
@@ -1057,7 +1103,7 @@ export const OrderService = {
         await reserveInventory(items, session, String(orderId));
         await createOrderRecord({
           _id: orderId, orderNumber: orderNumber(), items,
-          fastrrGuestSessionId: sessionId, fastrrGuestClaimHash: claimHash(newClaim),
+          fastrrGuestSessionId: sessionId, fastrrGuestClaimHash: claimHash(newClaim), checkoutVisitorHash: visitorHash,
           checkoutIdempotencyKey: input.idempotencyKey, checkoutRequestHash: hostedHash, fastrrHostedDelivery: true,
           checkoutCartVersion: bag.cart.version ?? 0, fastrrCartId: bag.cart._id, fastrrVariantIds: variantIds,
           fastrrNextSyncAt: new Date(Date.now() + fastrrGraceMs),
@@ -1075,6 +1121,8 @@ export const OrderService = {
         throw new ApiError(409, busy);
       }
       throw error;
+    } finally {
+      await unlock?.();
     }
     return { ...await this.openFastrrSession(orderId, providerItems, discount, coupon?.code), claim: newClaim };
   },
