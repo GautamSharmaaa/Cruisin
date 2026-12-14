@@ -22,6 +22,8 @@ interface FastrrCheckoutStatusProps { orderId?: string }
 const giveUpAfterSeconds = 60;
 /** Confirmation normally arrives sooner, so the way out stays hidden until it looks stuck. */
 const offerCancelAfterSeconds = 5;
+/** Long enough to see the celebration before moving to the receipt. */
+const celebrateMs = 1_600;
 /** Ask often at first, then ease off. */
 const pollAfter = (answers: number): number => answers < 15 ? 2_000 : 5_000;
 
@@ -98,8 +100,12 @@ export function FastrrCheckoutStatus({ orderId }: FastrrCheckoutStatusProps): Re
     if (!orderId || state !== 'confirmed') return;
     clearCheckoutAttempt();
     clearMetaCheckoutAttempt();
-    void loadServerCart().then(cart => useCartStore.getState().replaceFromServer(cart)).catch(() => undefined)
-      .finally(() => router.replace(ROUTES.checkoutSuccess + '?order=' + encodeURIComponent(orderId)));
+    let left = false;
+    void Promise.all([
+      loadServerCart().then(cart => useCartStore.getState().replaceFromServer(cart)).catch(() => undefined),
+      new Promise(resolve => window.setTimeout(resolve, celebrateMs))
+    ]).then(() => { if (!left) router.replace(ROUTES.checkoutSuccess + '?order=' + encodeURIComponent(orderId)); });
+    return () => { left = true; };
   }, [state, guestState, orderId, router]);
 
   const signIn = ROUTES.login + '?redirect=' + encodeURIComponent('/checkout/fastrr?order=' + (orderId ?? ''));
@@ -127,7 +133,7 @@ export function FastrrCheckoutStatus({ orderId }: FastrrCheckoutStatusProps): Re
 
   return <main className="mx-auto max-w-xl px-6 py-24 text-center">
     <OrderConfirmingAnimation phase={done ? 'done' : expired || unavailable ? 'idle' : 'working'} />
-    <h1 className="mt-8 font-display text-3xl">{title}</h1>
+    <h1 key={title} className={'mt-8 font-display text-3xl' + (done ? ' order-pop' : '')}>{title}</h1>
     <p className="mt-4 text-text-secondary" aria-live="polite">{message}</p>
     {offerCancel ? <div className="mt-8">
       {cancel.isError ? <p role="alert" className="mb-3 text-sm text-danger">{COPY.checkout.fastrr.cancelFailed}</p>
