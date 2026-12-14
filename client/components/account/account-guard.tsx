@@ -18,7 +18,8 @@ export function AccountGuard({ children }: AccountGuardProps): ReactNode {
   const isInitialized = useAuthStore((state) => state.isInitialized);
   useEffect(() => {
     if (isInitialized && !user) {
-      router.replace(ROUTES.login + '?redirect=' + encodeURIComponent(pathname));
+      // Keep the query too: the confirmation page finds its order there.
+      router.replace(ROUTES.login + '?redirect=' + encodeURIComponent(pathname + window.location.search));
     }
   }, [isInitialized, pathname, router, user]);
 

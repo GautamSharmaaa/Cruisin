@@ -30,7 +30,10 @@ export const COPY = {
       opening: 'Opening Fastrr checkout…',
       unavailable: 'Fastrr checkout could not open. Try again or use standard checkout if available.',
       waiting: 'Waiting for Fastrr to confirm your order.',
-      review: 'Your order needs a payment check. Please contact Cruisin support before trying to pay again.',
+      signingIn: 'Order received. Signing you in to Cruisin…',
+      placedSignedOut: 'Your order is placed. Sign in with the phone number you used in Fastrr to see it in My Orders.',
+      cancelBySupport: 'To cancel this order, email support@cruisin.in.',
+      review: 'We received your order but need to check it before confirming it. Please don’t order it again. Contact Cruisin support if you have questions.',
       expired: 'This checkout has ended. You can return to your bag.',
       checkStatus: 'Check order status',
       returnToBag: 'Return to bag'

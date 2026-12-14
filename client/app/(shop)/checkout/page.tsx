@@ -63,7 +63,7 @@ export default function CheckoutPage(): ReactNode {
   const assisted = useAuthStore((state) => state.assistedUntil !== null);
   const fastrr = useFastrrCheckout();
   const primarySignInLabel = useFastrrLoginConfig().data?.enabled ? COPY.auth.fastrr.signIn : COPY.auth.whatsapp.continue;
-  const fastrrConfig = useFastrrCheckoutConfig(user?.id, assisted);
+  const fastrrConfig = useFastrrCheckoutConfig(user?.id, assisted, Boolean(user));
   const marketingConsent = useMarketingConsentId();
   const siteSettings = useSiteSettings();
   const addressBook = useAddressBook(Boolean(user));

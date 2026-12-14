@@ -46,6 +46,11 @@ const orderResult = z.object({
   subtotal_price: rupees.nullish(),
   total_discount: rupees.nullish(),
   shipping_plan: z.string().nullish(),
+  // Recorded for staff only, so an unexpected shape must not fail verification.
+  email: z.string().nullish().catch(undefined),
+  coupon_codes: z.array(z.string()).nullish().catch(undefined),
+  // The phone the shopper verified with Fastrr's sign-in code.
+  phone: z.union([z.string(), z.number()]).transform(String).nullish(),
   cart_data: z.object({items: z.array(z.object({
     variant_id: z.union([catalogId, z.string().regex(/^[1-9][0-9]{0,15}$/)]).transform(String),
     quantity: z.number().int().positive()

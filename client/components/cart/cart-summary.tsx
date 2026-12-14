@@ -12,7 +12,8 @@ import { DeliveryPrice } from '@/components/cart/delivery-price';
 import { COPY } from '@/constants/copy';
 import { BAG_CHECKOUT_URL, ROUTES } from '@/constants/routes';
 import { useCartRecommendations } from '@/hooks/useCartRecommendations';
-import { useFastrrCheckout, useFastrrCheckoutConfig } from '@/hooks/useCheckout';
+import { useFastrrCheckout, useFastrrCheckoutConfig, useFastrrGuestCheckout } from '@/hooks/useCheckout';
+import { ApiRequestError } from '@/lib/api';
 import { combinedCartDiscount, recommendationBundleDiscount } from '@/lib/bundle-discount';
 import { isCustomerVisibleProduct } from '@/lib/customer-state';
 import { loadFastrr } from '@/lib/fastrr';
@@ -46,8 +47,9 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
   const total = discountedSubtotal + delivery.amount;
   const router = useRouter();
   const assisted = useAuthStore((state) => state.assistedUntil !== null);
-  const fastrrConfig = useFastrrCheckoutConfig(user?.id, assisted);
+  const fastrrConfig = useFastrrCheckoutConfig(user?.id, assisted, isAuthInitialized);
   const fastrr = useFastrrCheckout();
+  const guestFastrr = useFastrrGuestCheckout();
   const [openingFastrr, setOpeningFastrr] = useState(false);
   const [fastrrError, setFastrrError] = useState('');
   const fastrrOpening = useRef(false);
@@ -55,10 +57,13 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
   // The TESTSRC pilot cannot combine with a cart coupon; that case keeps the checkout page and its message.
   const inPlaceFastrr = Boolean(user) && !assisted && fastrrConfig.data?.enabled === true &&
     fastrrConfig.data.hosted === true && !(fastrrConfig.data.testDiscount === true && Boolean(coupon));
+  // Signed out: Fastrr verifies the phone once and Cruisin signs this browser in after the order.
+  // Coupons are per customer, so a bag with a coupon still signs in first.
+  const guestInPlaceFastrr = !user && isAuthInitialized && !assisted && fastrrConfig.data?.guest === true && !coupon;
 
   useEffect(() => {
-    if (inPlaceFastrr) loadFastrr().catch(() => undefined);
-  }, [inPlaceFastrr]);
+    if (inPlaceFastrr || guestInPlaceFastrr) loadFastrr().catch(() => undefined);
+  }, [inPlaceFastrr, guestInPlaceFastrr]);
 
   useEffect(() => {
     if (user) setPrompt(false);
@@ -86,7 +91,7 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
     }, 300);
   };
 
-  const openFastrr = async (nativeEvent: Event): Promise<void> => {
+  const openFastrr = async (nativeEvent: Event, guest = false): Promise<void> => {
     if (fastrrOpening.current) return;
     fastrrOpening.current = true;
     setOpeningFastrr(true);
@@ -95,7 +100,8 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
     const metaInput = { items, value: total };
     try {
       trackCheckoutStarted(metaInput);
-      const [sdk, result] = await Promise.all([loadFastrr(), fastrr.mutateAsync({ metaEventId: getOrCreateCheckoutEventId(metaInput) })]);
+      const start = guest ? guestFastrr : fastrr;
+      const [sdk, result] = await Promise.all([loadFastrr(), start.mutateAsync({ metaEventId: getOrCreateCheckoutEventId(metaInput) })]);
       const status = new URL('/checkout/fastrr', window.location.origin);
       status.searchParams.set('order', result.orderId);
       if (!result.token) {
@@ -112,6 +118,10 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
       sdk.addToCart(nativeEvent, result.token, { fallbackUrl: status.toString() });
       trackCheckoutPaymentSelected(metaInput, 'online');
     } catch (error) {
+      if (guest && error instanceof ApiRequestError && error.status === 409 && /coupon/i.test(error.message)) {
+        requestCheckoutAuthentication();
+        return;
+      }
       setFastrrError(error instanceof Error && error.message ? error.message : COPY.checkout.fastrr.unavailable);
     } finally {
       fastrrOpening.current = false;
@@ -121,7 +131,12 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
 
   const startCheckout = (event: MouseEvent<HTMLAnchorElement>): void => {
     if (!isAuthInitialized || openingFastrr) { event.preventDefault(); return; }
-    if (!user) { event.preventDefault(); requestCheckoutAuthentication(); return; }
+    if (!user) {
+      event.preventDefault();
+      if (guestInPlaceFastrr) void openFastrr(event.nativeEvent, true);
+      else requestCheckoutAuthentication();
+      return;
+    }
     if (inPlaceFastrr) { event.preventDefault(); void openFastrr(event.nativeEvent); return; }
     const items = useCartStore.getState().items.filter((item) => isCustomerVisibleProduct(item.product));
     trackCheckoutStarted({ items, value: total });

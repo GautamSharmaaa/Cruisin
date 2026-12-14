@@ -22,6 +22,7 @@ import type { AccessTokenPayload, AdminRole, UserRole } from '../types/auth.type
 import { IdentityProviderService, type GoogleIdentity } from './identity-provider.service.js';
 import { AddressBookService } from './address-book.service.js';
 import { withMongoTransaction } from '../utils/mongo-transaction.js';
+import { findOrCreateFastrrCustomer, phoneEmail } from './fastrr-customer.service.js';
 
 export interface AuthTokens { accessToken: string; refreshToken: string; }
 export interface AuthUserDto { id: string; name: string; email: string; role: string; isVerified: boolean; avatar?: string; phone?: string; whatsappNumber?: string; profileIncomplete?: boolean; }
@@ -55,7 +56,6 @@ const refreshKey = (userId: string, token: string): string => 'refresh:' + userI
 const refreshKeyFromHash = (userId: string, tokenHash: string): string => 'refresh:' + userId + ':' + tokenHash;
 const refreshExpiresAt = (): Date => new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 const createOtp = (): string => String(crypto.randomInt(100000, 1000000));
-const phoneEmail = (phone: string): string => 'phone-' + sha256(phone).slice(0, 24) + '@phone.cruisin.local';
 const verificationUrl = (token: string): string => `${env.CLIENT_URL}/verify-email?token=${encodeURIComponent(token)}`;
 
 // The User-Agent header is client-controlled: truncate it rather than fail the sign-in.
@@ -115,40 +115,17 @@ const rotateRefresh = async (refreshToken: string, context: RequestContext): Pro
 export const AuthService = {
   async fastrrLogin(phone: string, context: RequestContext = {}): Promise<{ user: AuthUserDto; tokens: AuthTokens }> {
     const normalized = normalizePhone(phone);
-    const email = phoneEmail(normalized);
-    const providerKey = { provider: 'fastrr', providerPhone: normalized } as const;
-    const user = await withMongoTransaction(async session => {
-      const linked = await AuthProviderModel.findOne(providerKey).session(session ?? null);
-      const candidates = await UserModel.find({
-        $or: [{ phone: normalized }, { whatsappNumber: normalized }, { email }, ...(linked ? [{ _id: linked.user }] : [])]
-      }).limit(2).session(session ?? null);
-      const existing = candidates[0];
-      if (linked && (!linked.isVerified || !existing || String(linked.user) !== String(existing._id))) {
-        throw new ApiError(409, 'Sign in using your existing Cruisin method');
-      }
-      if (candidates.length > 1 || (existing && (
-        existing.role !== 'customer' || !existing.isActive || existing.status !== 'active' ||
-        existing.deletedAt || (existing.phone !== normalized && existing.whatsappNumber !== normalized) ||
-        (!linked && !(existing.phone === normalized && existing.phoneVerifiedAt) &&
-          !(existing.whatsappNumber === normalized && existing.whatsappVerifiedAt))
-      ))) throw new ApiError(409, 'Sign in using your existing Cruisin method');
-
-      const now = new Date();
-      const record = existing ?? new UserModel({
-        name: 'Cruisin Member', email, phone: normalized, phoneVerifiedAt: now,
-        isVerified: true, status: 'active', passwordHash: await bcrypt.hash(randomToken(), 12)
-      });
-      record.lastLogin = now;
-      await record.save({ session });
-      if (!linked) {
-        await AuthProviderModel.create([{
-          ...providerKey, user: record._id, isVerified: true, linkedAt: now
-        }], { session });
-      }
-      return record;
-    });
+    const user = await withMongoTransaction(session => findOrCreateFastrrCustomer(normalized, session));
     const tokens = await issueTokens({ userId: String(user._id), email: user.email, role: 'customer' }, context);
     await logSecurityEvent(String(user._id), 'fastrr_otp_login', context);
+    return { user: toUserDto(user), tokens };
+  },
+  /** Signs in the browser that placed a signed-out Fastrr order, once, after Fastrr verified the shopper's phone. */
+  async fastrrCheckoutLogin(userId: string, context: RequestContext = {}): Promise<{ user: AuthUserDto; tokens: AuthTokens } | null> {
+    const user = await UserModel.findOne({ _id: userId, role: 'customer', isActive: true, status: 'active', deletedAt: { $exists: false } });
+    if (!user) return null;
+    const tokens = await issueTokens({ userId: String(user._id), email: user.email, role: 'customer' }, context);
+    await logSecurityEvent(String(user._id), 'fastrr_checkout_login', context);
     return { user: toUserDto(user), tokens };
   },
   async register(input: { name: string; email: string; password: string }): Promise<AuthUserDto> {

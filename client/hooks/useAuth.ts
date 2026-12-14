@@ -23,7 +23,7 @@ interface OtpRequestResult {
   developmentCode?: string;
 }
 
-const useAuthSuccess = () => {
+export const useAuthSuccess = () => {
   const setSession = useAuthStore((state) => state.setSession);
   const setWishlistIds = useWishlistStore((state) => state.setIds);
   return async (data: AuthResult): Promise<void> => {
