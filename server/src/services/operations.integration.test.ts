@@ -795,6 +795,57 @@ describe("stock authority and packing", () => {
     expect(saved?.fulfillmentStatus).toBe("pending_logistics");
     expect(saved?.paymentStatus).toBe("pending");
   });
+  it("refuses to pack an order that was fully refunded or returned", async () => {
+    const p = await product();
+    const address = {
+      fullName: "Synthetic",
+      phone: "+919000000001",
+      line1: "Test lane",
+      city: "Delhi",
+      state: "Delhi",
+      postalCode: "110001",
+      country: "India",
+    };
+    for (const closed of [
+      { orderStatus: "confirmed" as const, paymentStatus: "refunded" as const },
+      { orderStatus: "returned" as const, paymentStatus: "paid" as const },
+    ]) {
+      const order = await OrderModel.create({
+        items: [
+          {
+            product: p.product,
+            variant: p.variant,
+            title: "Synthetic product",
+            sku: p.sku,
+            size: "M",
+            color: "Black",
+            quantity: 1,
+            price: 100,
+            image: "https://example.test/fixture.png",
+          },
+        ],
+        shippingAddress: address,
+        billingAddress: address,
+        paymentMethod: "razorpay",
+        subtotal: 100,
+        tax: 0,
+        shipping: 0,
+        total: 100,
+        ...closed,
+      });
+      const t = await createTask([worker.id], {
+        order: order.id,
+        category: "order_packaging",
+      });
+      await expect(
+        InventoryOperationsService.pack(ctx(worker), order.id, {
+          task: t.id,
+          code: p.sku,
+          version: 0,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409, message: "Order cannot be packed" });
+    }
+  });
 });
 describe("SOP versions and media boundaries", () => {
   it("publishes immutable snapshots, checks role access and records acknowledgments", async () => {

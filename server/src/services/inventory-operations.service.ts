@@ -2,7 +2,7 @@ import { literalSearch } from "../utils/literal-search.js";
 import { stockActor } from "./stock-actor-context.js";
 import { authorizeAttachments } from "./media/media.service.js";
 import { randomUUID } from "node:crypto";
-import mongoose, { Types, type ClientSession, type QueryFilter } from "mongoose";
+import mongoose, { Types, type ClientSession } from "mongoose";
 import { z } from "zod";
 import QRCode from "qrcode";
 import { ReturnRequestModel } from "../models/return-request.model.js";
@@ -202,11 +202,12 @@ const packingAccess = async (
     !["ASSIGNED", "IN_PROGRESS", "REWORK_REQUIRED"].includes(task.status)
   )
     throw new ApiError(404, "Active assigned packaging task not found");
-  // "refunded" is not an order status; kept so the query is unchanged.
+  // Refunds are recorded on paymentStatus; a refunded or returned order must not be packed.
   const order = await OrderModel.findOne({
     _id: orderId,
-    orderStatus: { $nin: ["cancelled", "delivered", "refunded"] },
-  } as QueryFilter<any>).session(session ?? null);
+    orderStatus: { $nin: ["cancelled", "delivered", "returned"] },
+    paymentStatus: { $ne: "refunded" },
+  }).session(session ?? null);
   if (!order) throw new ApiError(409, "Order cannot be packed");
   return order;
 };
