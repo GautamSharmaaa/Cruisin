@@ -183,6 +183,52 @@ describe('signed-out Fastrr checkout', () => {
     await expect(OrderService.claimFastrrGuest(started.orderId, started.claim!)).resolves.toEqual({ orderId: started.orderId, state: 'confirmed' });
   });
 
+  // Fastrr applied a coupon of its own, so it would collect far less than the reserved total.
+  async function placeHeldOrder(phone: string) {
+    const { sessionId, fastrrOrderId } = await guestBag();
+    const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'held-' + sessionId, expectedCartVersion: 2 });
+    const order = await OrderModel.findById(started.orderId).select('+fastrrVariantIds').lean();
+    const matching = codDetails(fastrrOrderId, phone, String(order?.fastrrVariantIds?.[0]));
+    await OrderService.finalizeFastrr(started.orderId, { ...matching, total_discount: 1979.01, total_amount_payable: 19.99 });
+    const stock = async () => (await ProductModel.findById(order?.items[0]?.product).lean())?.variants[0]?.stock;
+    return { sessionId, started, matching, stock };
+  }
+
+  it('holds an order whose Fastrr discount Cruisin did not give, still signs the shopper in, and lets staff cancel it', async () => {
+    const phone = '9876500004';
+    phones.push('+91' + phone);
+    const { sessionId, started, stock } = await placeHeldOrder(phone);
+    const customer = await UserModel.findOne({ phone: '+91' + phone }).lean();
+    expect(await OrderModel.findById(started.orderId).lean()).toMatchObject({
+      user: customer?._id, fastrrReview: true, orderStatus: 'pending', paymentStatus: 'pending', stockReserved: true, total: 1999,
+      paymentMode: 'cod', shippingAddress: { fullName: 'Guest Buyer', phone, city: 'New Delhi' }
+    });
+    const notes = (await OrderModel.findById(started.orderId).lean())?.timeline.map(entry => entry.note).join(' | ');
+    expect(notes).toContain('Fastrr total ₹19.99, discount ₹1979.01; reserved total ₹1999');
+    await expect(OrderService.claimFastrrGuest(started.orderId, started.claim!)).resolves.toEqual({
+      orderId: started.orderId, state: 'review', customerId: String(customer?._id)
+    });
+
+    await expect(OrderService.updateStatus(started.orderId, { status: 'confirmed' })).rejects.toMatchObject({ statusCode: 409 });
+    expect(await stock()).toBe(4);
+    await OrderService.updateStatus(started.orderId, { status: 'cancelled' });
+    expect(await OrderModel.findById(started.orderId).lean()).toMatchObject({ orderStatus: 'cancelled', paymentStatus: 'cancelled', stockReserved: false });
+    expect(await stock()).toBe(5);
+    await expect(OrderService.fastrrOrderStatus(String(customer?._id), started.orderId)).resolves.toMatchObject({ state: 'expired' });
+    // The shopper's bag is theirs to check out again.
+    expect(await CartModel.exists({ sessionId })).not.toBeNull();
+  });
+
+  it('confirms a held order on re-check once Fastrr reports the reserved totals', async () => {
+    const phone = '9876500005';
+    phones.push('+91' + phone);
+    const { sessionId, started, matching } = await placeHeldOrder(phone);
+    await OrderService.recheckFastrr(started.orderId, String(new Types.ObjectId()));
+    await OrderService.finalizeFastrr(started.orderId, matching);
+    expect(await OrderModel.findById(started.orderId).lean()).toMatchObject({ orderStatus: 'placed', paymentStatus: 'cod_pending' });
+    expect(await CartModel.exists({ sessionId })).toBeNull();
+  });
+
   it('stays off unless signed-out checkout is switched on', async () => {
     Object.assign(settings, { FASTRR_GUEST_CHECKOUT_ENABLED: false });
     const { sessionId } = await guestBag();

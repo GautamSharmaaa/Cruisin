@@ -462,6 +462,7 @@ export function OrderDetailClient({ id }: OrderDetailClientProps): ReactNode {
             {current.fastrrReview ? <>
               <p className="text-sm text-danger">
                 Fastrr reported an order that needs review. Check the order timeline and Fastrr dashboard before fulfillment.
+                {current.orderStatus === "pending" ? " If it should not ship, set the status to Cancelled to release the stock." : null}
               </p>
               {current.orderStatus === "pending" ? (
                 <Button

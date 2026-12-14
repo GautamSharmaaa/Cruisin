@@ -36,7 +36,7 @@ import { canQueueMeta, metaPurchaseReceipt, type MetaOrderAttribution } from './
 import { isMetaPurchaseConfirmed } from '@cruisin/contracts/meta-commerce';
 import { FastrrCatalogService } from './fastrr-catalog.service.js';
 import { createFastrrCheckoutClient, type FastrrOrderDetails } from './fastrr-checkout-client.js';
-import { verifyFastrrOrder } from './fastrr-order-verification.js';
+import { verifyFastrrOrder, fastrrCheckoutAddresses, fastrrCheckoutSummary } from './fastrr-order-verification.js';
 import { fastrrCheckoutCustomer } from './fastrr-customer.service.js';
 
 type AddressInput = Record<string, unknown>;
@@ -82,9 +82,10 @@ export const FASTRR_GUEST_COUPON_MESSAGE = 'Sign in to use a coupon at checkout'
 const fastrrGuestClaimWindowMs = 24 * 60 * 60_000;
 const claimHash = (claim: string): string => crypto.createHash('sha256').update(claim).digest('hex');
 
-const fastrrStatus = (order: { _id: unknown; paymentStatus: string; fastrrReview?: boolean | null; orderStatus: string }) => ({
+const fastrrStatus = (order: { _id: unknown; paymentStatus: string; fastrrReview?: boolean | null; orderStatus: string; cancellation?: { requestedBy?: string | null } | null }) => ({
   orderId: String(order._id),
-  state: order.fastrrReview ? 'review' as const
+  // A held checkout that staff cancelled has ended, so it no longer asks the shopper to wait for review.
+  state: order.fastrrReview && order.cancellation?.requestedBy !== 'admin' ? 'review' as const
     : ['failed', 'cancelled'].includes(order.paymentStatus) ? 'expired' as const
     : order.orderStatus !== 'pending' ? 'confirmed' as const
     : 'pending' as const
@@ -977,8 +978,9 @@ export const OrderService = {
   },
 
   /**
-   * Status of a signed-out Fastrr checkout for the browser holding its claim. Once Fastrr has confirmed the
-   * order and linked it to the phone it verified, the customer ID is returned once so that browser can sign in.
+   * Status of a signed-out Fastrr checkout for the browser holding its claim. Once Fastrr has reported the
+   * order and it is linked to the phone Fastrr verified, the customer ID is returned once so that browser can
+   * sign in. That includes an order held for review.
    */
   async claimFastrrGuest(orderId: string, claim: string): Promise<{ orderId: string; state: FastrrCheckoutState; customerId?: string }> {
     const order = await OrderModel.findOne({ _id: orderId, paymentProvider: 'fastrr', fastrrGuestClaimHash: claimHash(claim) })
@@ -992,7 +994,7 @@ export const OrderService = {
       }, { $min: { fastrrNextSyncAt: new Date() } });
     }
     const createdAt = order.get('createdAt') as Date | undefined;
-    if (status.state !== 'confirmed' || !order.user || order.fastrrGuestClaimedAt ||
+    if ((status.state !== 'confirmed' && status.state !== 'review') || !order.user || order.fastrrGuestClaimedAt ||
         !createdAt || createdAt.getTime() < Date.now() - fastrrGuestClaimWindowMs) return status;
     const claimed = await OrderModel.updateOne(
       { _id: order._id, user: order.user, fastrrGuestClaimedAt: { $exists: false } },
@@ -1118,14 +1120,30 @@ export const OrderService = {
       }).select(fastrrPrivateFields + ' +metaAttribution +fastrrGuestSessionId').session(session ?? null);
       if (!order) return { state: 'none' as const };
       const verified = verifyFastrrOrder(order, details);
-      if (verified.state === 'review' || verified.state === 'pending') return verified;
-      const guestSessionId = !order.user ? order.fastrrGuestSessionId ?? undefined : undefined;
-      if (guestSessionId) {
-        // A signed-out order belongs to the phone Fastrr verified. When that phone cannot be matched to one
-        // customer safely, the order still ships and only an admin sees it.
+      if (verified.state === 'pending') return verified;
+      const guestSessionId = order.fastrrGuestSessionId ?? undefined;
+      if (guestSessionId && !order.user) {
+        // A signed-out order belongs to the phone Fastrr verified, even while it is held for review, so the
+        // shopper can still be signed in. When that phone cannot be matched to one customer safely, only an
+        // admin sees the order.
         const customerId = await fastrrCheckoutCustomer(details.phone, session);
         if (customerId) order.set('user', customerId);
         else order.timeline.push({ status: 'pending', timestamp: new Date(), note: 'Not linked to a customer account: check the Fastrr phone' });
+      }
+      if (verified.state === 'review') {
+        // Staff and the shopper still need to see who ordered and what they chose.
+        const addresses = order.fastrrHostedDelivery ? fastrrCheckoutAddresses(details) : undefined;
+        if (addresses) {
+          order.set('shippingAddress', addresses.shipping);
+          order.set('billingAddress', addresses.billing);
+        }
+        if (order.fastrrHostedDelivery && details.payment_type === 'CASH_ON_DELIVERY') {
+          order.paymentMode = 'cod';
+          order.paymentMethod = 'cod';
+        }
+        await order.save(sessionOptions(session));
+        const summary = fastrrCheckoutSummary(details);
+        return { ...verified, reason: summary ? `${verified.reason}. Checkout: ${summary}` : verified.reason };
       }
 
       const cod = verified.state === 'cod';
@@ -1157,13 +1175,17 @@ export const OrderService = {
         order.set('metaPurchase', purchase);
         order.metaPurchasePending = canQueueMeta() || undefined;
       }
-      order.timeline.push({ status: order.paymentStatus, timestamp: new Date(), note: 'Confirmed by Fastrr Order Details' });
+      const summary = fastrrCheckoutSummary(details);
+      order.timeline.push({ status: order.paymentStatus, timestamp: new Date(), note: 'Confirmed by Fastrr Order Details' + (summary ? `: ${summary}` : '') });
       await order.save(sessionOptions(session));
       await confirmCouponRedemption(orderId, session);
       if (order.fastrrCartId) {
+        const owners = [
+          ...(guestSessionId ? [{ sessionId: guestSessionId, user: null }] : []),
+          ...(order.user ? [{ user: order.user }] : [])
+        ];
         await CartModel.deleteOne({
-          _id: order.fastrrCartId, ...(guestSessionId ? { sessionId: guestSessionId, user: null } : { user: order.user }),
-          ...cartVersionFilter(order.checkoutCartVersion ?? 0)
+          _id: order.fastrrCartId, $and: [{ $or: owners }, cartVersionFilter(order.checkoutCartVersion ?? 0)]
         }, sessionOptions(session));
       }
       await LogisticsJobService.enqueue('order_created', { orderId }, `order-created:${orderId}`, 8, { session });
@@ -1533,14 +1555,20 @@ export const OrderService = {
   async cancel(id: string, note?: string): Promise<unknown> {
     const order = await OrderModel.findById(id);
     if (!order) throw new ApiError(404, 'Order not found');
-    if (order.paymentProvider === 'fastrr' && order.orderStatus === 'pending') throw new ApiError(409, 'Check the Fastrr payment before cancelling this order');
+    // A held checkout never verifies on its own, so staff must be able to drop it and release its stock.
+    const held = order.paymentProvider === 'fastrr' && order.orderStatus === 'pending' && Boolean(order.fastrrReview);
+    if (order.paymentProvider === 'fastrr' && order.orderStatus === 'pending' && !held) throw new ApiError(409, 'Check the Fastrr payment before cancelling this order');
     if (order.orderStatus === 'cancelled') return order;
     const fastrrShipped = order.paymentProvider === 'fastrr' && env.FASTRR_SHIPMENT_OWNER === 'fastrr';
     if (fastrrShipped && await ShipmentModel.exists({ order: order._id, shipmentType: 'forward', awb: { $exists: true, $ne: null }, shipmentStatus: { $ne: 'cancelled' } })) {
       throw new ApiError(409, 'Cancel the shipment first. That cancels it in Shiprocket and then cancels this order.');
     }
     const cancelledAt = new Date();
-    const details = [note?.trim(), fastrrShipped ? 'Also cancel this order in the Shiprocket panel: Fastrr created it there.' : ''].filter(Boolean).join(' — ') || undefined;
+    const details = [
+      note?.trim(),
+      held ? 'If Fastrr collected money, refund it in Fastrr.' : '',
+      fastrrShipped ? 'Also cancel this order in the Shiprocket panel: Fastrr created it there.' : ''
+    ].filter(Boolean).join(' — ') || undefined;
     const cancellation = { requestedBy: 'admin', reasonCode: 'admin_cancelled', reason: 'Cancelled by Cruisin', details, requestedAt: cancelledAt, cancelledAt, refundStatus: order.amountPaid > 0 ? 'required' : 'not_required', refundAmount: order.refundAmount ?? 0 };
     reconcileCancellationRefundState({ amountPaid: order.amountPaid, refunds: order.refunds, cancellation } as CancellationRefundOrder);
     const cancelled = await cancelOrderWithCompensation({
@@ -1585,6 +1613,9 @@ export const OrderService = {
       throw new ApiError(409, `Order cannot move from ${order.orderStatus} to ${input.status}`);
     }
     if (input.status === 'cancelled') return this.cancel(id, input.note);
+    if (order.paymentProvider === 'fastrr' && order.orderStatus === 'pending') {
+      throw new ApiError(409, 'Only Fastrr can confirm this order. Use Re-check with Fastrr, or cancel it.');
+    }
     const updated = await OrderModel.findOneAndUpdate(
       { _id: id, orderStatus: order.orderStatus },
       { orderStatus: input.status, trackingNumber: input.trackingNumber, $push: { timeline: { status: input.status, timestamp: new Date(), note: input.note } } },

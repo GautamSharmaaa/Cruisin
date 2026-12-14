@@ -25,6 +25,19 @@ const address = (input: ProviderAddress | undefined | null) => input && addressS
   country: normalizeIndiaCountry(input.country)
 });
 
+/** The delivery and billing details the shopper gave Fastrr, when they are complete enough to store. */
+export const fastrrCheckoutAddresses = (details: FastrrOrderDetails) => {
+  const shipping = address(details.shipping_address);
+  const billing = details.billing_address ? address(details.billing_address) : shipping;
+  return shipping?.success && billing?.success ? { shipping: shipping.data, billing: billing.data } : undefined;
+};
+
+/** How the shopper chose to pay and where Fastrr says to write, for the order's timeline. */
+export const fastrrCheckoutSummary = (details: FastrrOrderDetails): string => [
+  details.payment_type === 'CASH_ON_DELIVERY' ? 'cash on delivery' : details.payment_type === 'PREPAID' ? 'prepaid' : undefined,
+  details.email ? 'email ' + details.email : undefined
+].filter(Boolean).join(', ');
+
 const paise = (value: number | undefined | null): number | undefined => value == null ? undefined : Math.round(value * 100);
 const cartKey = (items: Array<{ variant_id: string; quantity: number }>): string =>
   JSON.stringify(items.map(({ variant_id, quantity }) => [variant_id, quantity]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
@@ -72,7 +85,9 @@ export function verifyFastrrOrder(order: CheckoutSnapshot, details: FastrrOrderD
       paise(details.subtotal_price) !== paise(order.subtotal) ||
       paise(details.total_discount ?? 0) !== paise(order.discount) ||
       total !== (hosted ? paise(order.subtotal)! - paise(order.discount)! + shippingCharge + codCharge : paise(order.total))) {
-    return { state: 'review' as const, reason: 'Fastrr delivery or totals differ from the reserved order' };
+    const coupons = details.coupon_codes?.length ? ' ' + details.coupon_codes.join(' ') : '';
+    const amounts = `Fastrr total ₹${details.total_amount_payable ?? '?'}, discount ₹${details.total_discount ?? 0}${coupons}; reserved total ₹${order.total}`;
+    return { state: 'review' as const, reason: `Fastrr delivery or totals differ from the reserved order (${amounts})` };
   }
   const delivery = { method, shipping: shippingCharge / 100, codFee: codCharge / 100, total: total / 100 };
   const captured = (details.payments ?? []).filter(payment => payment.payment_status === 'Success' && (payment.amount_received ?? 0) > 0);

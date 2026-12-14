@@ -20,5 +20,8 @@ export const customerFacingOrderStatus = (order: Pick<Order, 'paymentStatus' | '
 // Fastrr orders also live in Fastrr and Shiprocket, so they are cancelled by support, not online.
 export const canCustomerCancel = (order: Pick<Order, 'orderStatus' | 'status' | 'paymentProvider'>): boolean =>
   order.paymentProvider !== 'fastrr' && cancellableStatuses.has(orderStatus(order));
+// Fastrr and Shiprocket keep their own copy of a Fastrr order, so support cancels it.
+export const needsSupportToCancel = (order: Pick<Order, 'orderStatus' | 'status' | 'paymentProvider'>): boolean =>
+  order.paymentProvider === 'fastrr' && cancellableStatuses.has(orderStatus(order));
 export const cancellationDetailsAreValid = (reasonCode: CancellationReasonCode | '', details: string): boolean => Boolean(reasonCode) && (reasonCode !== 'other' || details.trim().length >= 10);
 export const humanizeOrderStatus = (status: string | undefined): string => (status ?? 'pending').replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());

@@ -17,11 +17,13 @@ import type { ReactNode } from "react";
 import { OrderCancellationDialog } from "@/components/account/order-cancellation-dialog";
 import { OrderReturnPanel } from "@/components/account/order-return-panel";
 import { SafeImage } from "@/components/shared/safe-image";
+import { COPY } from "@/constants/copy";
 import { ROUTES } from "@/constants/routes";
 import { useOrder } from "@/hooks/useOrders";
 import { useOrderTracking, type ShipmentTracking } from "@/hooks/useLogistics";
 import {
   canCustomerCancel,
+  needsSupportToCancel,
   customerFacingOrderStatus,
   humanizeOrderStatus,
   orderId,
@@ -200,6 +202,9 @@ const OrderDetails = ({ order, returnWindow, trackingPending, trackingError }: O
             </span>
             {canCustomerCancel(order) ? (
               <OrderCancellationDialog order={order} />
+            ) : null}
+            {needsSupportToCancel(order) ? (
+              <p className="text-xs text-text-secondary">{COPY.checkout.fastrr.cancelBySupport}</p>
             ) : null}
           </div>
         </div>
