@@ -49,6 +49,9 @@ const execute = async (type: LogisticsJobType, payload: Record<string, unknown>)
     case 'cancel_shipment':
       await LogisticsService.cancel(payloadString(payload, 'shipmentId'), payloadString(payload, 'adminId'));
       return;
+    case 'cancel_provider_order':
+      await LogisticsService.cancelProviderOrderForOrder(payloadString(payload, 'orderId'));
+      return;
     case 'create_return':
     case 'create_exchange':
       throw new LogisticsProviderError('configuration', `${type} requires an approved request workflow`, false, 409);

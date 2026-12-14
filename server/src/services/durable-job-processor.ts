@@ -42,8 +42,16 @@ export const startDurableJobProcessor = (pollMilliseconds = 1_000): (() => void)
       .catch(() => logger.error('Fastrr shipment linking failed')).finally(() => { fastrrShipmentsRunning = false; });
   }, 5 * 60_000) : undefined;
   fastrrShipments?.unref();
+  let shipmentSyncRunning = false;
+  const shipmentSync = env.SHIPROCKET_ENABLED ? setInterval(() => {
+    if (stopped || shipmentSyncRunning) return;
+    shipmentSyncRunning = true;
+    void import('./logistics/logistics.service.js').then(({ LogisticsService }) => LogisticsService.syncDueShiprocketShipments())
+      .catch(() => logger.error('Shiprocket status sync failed')).finally(() => { shipmentSyncRunning = false; });
+  }, 5 * 60_000) : undefined;
+  shipmentSync?.unref();
   const timer = setInterval(() => { void tick(); }, pollMilliseconds);
   timer.unref();
   void tick();
-  return () => { stopped = true; clearInterval(timer); clearInterval(alerts); if (fastrr) clearInterval(fastrr); if (fastrrShipments) clearInterval(fastrrShipments); };
+  return () => { stopped = true; clearInterval(timer); clearInterval(alerts); if (fastrr) clearInterval(fastrr); if (fastrrShipments) clearInterval(fastrrShipments); if (shipmentSync) clearInterval(shipmentSync); };
 };

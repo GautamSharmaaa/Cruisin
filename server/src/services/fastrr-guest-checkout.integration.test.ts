@@ -51,7 +51,7 @@ beforeEach(() => {
   // Transport is mocked. Synthetic credentials are supplied after isolation validation.
   Object.assign(settings, {
     APP_ENV: 'production', FASTRR_CATALOG_ENABLED: true, FASTRR_CHECKOUT_ENABLED: true, FASTRR_CHECKOUT_ONLY: true,
-    FASTRR_GUEST_CHECKOUT_ENABLED: true, FASTRR_SHIPMENT_OWNER: 'fastrr', CLIENT_URL: 'https://cruisin.example',
+    FASTRR_GUEST_CHECKOUT_ENABLED: true, FASTRR_SHIPMENT_OWNER: 'cruisin', CLIENT_URL: 'https://cruisin.example',
     FASTRR_API_KEY: 'test', FASTRR_API_SECRET: 'test', FASTRR_TESTSRC_ENABLED: false
   });
   vi.spyOn(SiteSettingsModel, 'findOne').mockReturnValue({ select: () => ({ lean: async () => ({ standardShippingRate: 0 }) }) } as never);

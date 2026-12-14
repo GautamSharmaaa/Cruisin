@@ -34,7 +34,7 @@ export function OrderReturnPanel({ order, returnWindow, trackingPending, trackin
     before_delivery: [RETURN_EXCHANGE_COPY.beforeDelivery, RETURN_EXCHANGE_COPY.afterDeliveryButton],
     cancelled: [RETURN_EXCHANGE_COPY.cancelled, RETURN_EXCHANGE_COPY.cancelledButton],
     expired: [RETURN_EXCHANGE_COPY.expired, RETURN_EXCHANGE_COPY.expiredButton],
-    eligible: ['', RETURN_EXCHANGE_COPY.requestButton],
+    eligible: [returnWindow ? `${returnWindow.daysRemaining} ${returnWindow.daysRemaining === 1 ? 'day' : 'days'} left to request a return or exchange.` : '', RETURN_EXCHANGE_COPY.requestButton],
   }[eligibility];
   const user = useAuthStore((state) => state.user);
   const mine = useMyReturns();

@@ -36,6 +36,8 @@ export interface LogisticsProvider {
   trackShipment(input: TrackingInput): Promise<TrackingResult>;
   reconcileShipment(input: ReconcileShipmentInput): Promise<ReconcileShipmentResult>;
   cancelShipment(input: CancelShipmentInput): Promise<CancelShipmentResult>;
+  /** Cancels the whole provider order, so it can no longer be shipped. */
+  cancelOrder(providerOrderId: string): Promise<void>;
   findReturnBySourceOrderId(sourceOrderId: string): Promise<CreateReturnResult | undefined>;
   /** Finds a forward order created outside Cruisin (e.g. by Fastrr) by any searchable reference. */
   findOrderByReference(reference: string): Promise<{ providerOrderId: string; channelOrderId?: string } | undefined>;

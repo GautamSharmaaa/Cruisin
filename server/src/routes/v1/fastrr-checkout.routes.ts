@@ -27,7 +27,7 @@ fastrrCheckoutRouter.get('/config', optionalSession, (req, res) => {
     enabled,
     only: !req.user?.assisted && fastrrCheckoutOnly(),
     // Fastrr collects the delivery address itself, so every checkout entry can skip Cruisin's address form.
-    hosted: enabled && env.FASTRR_SHIPMENT_OWNER === 'fastrr',
+    hosted: enabled,
     testDiscount: enabled && fastrrTestDiscount(userId),
     // Signed-out shoppers go straight into Fastrr and verify their phone there.
     guest: !req.user && canStartFastrrGuestCheckout()

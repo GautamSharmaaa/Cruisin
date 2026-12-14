@@ -47,11 +47,18 @@ const notificationEventForStatus = (status: ShipmentStatus) => {
   return null;
 };
 
-const reconcileOrderFulfilment = async (orderId: unknown, status: ShipmentStatus): Promise<void> => {
+const reconcileOrderFulfilment = async (orderId: unknown, status: ShipmentStatus, awb?: string): Promise<void> => {
+  // The order carries the tracking number too, so admin and shopper screens agree with Shiprocket.
+  const tracking = awb ? { trackingNumber: awb } : {};
+  if (awb && ['awb_assigned', 'pickup_scheduled', 'out_for_pickup'].includes(status)) {
+    await OrderModel.updateOne({ _id: orderId, trackingNumber: { $ne: awb } }, tracking);
+    return;
+  }
   if (status === 'delivered') {
     await OrderModel.updateOne(
       { _id: orderId, orderStatus: { $nin: ['cancelled', 'returned'] } },
       [{ $set: {
+        ...tracking,
         fulfillmentStatus: 'fulfilled',
         orderStatus: 'delivered',
         paymentStatus: { $cond: [{ $and: [{ $or: [{ $eq: ['$paymentMode', 'cod'] }, { $eq: ['$paymentMethod', 'cod'] }] }, { $in: ['$paymentStatus', ['cod_pending', 'paid']] }] }, 'cod_collected', '$paymentStatus'] },
@@ -64,7 +71,7 @@ const reconcileOrderFulfilment = async (orderId: unknown, status: ShipmentStatus
   if (['picked_up', 'shipped', 'in_transit', 'reached_destination_hub', 'out_for_delivery'].includes(status)) {
     await OrderModel.updateOne(
       { _id: orderId, orderStatus: { $in: ['pending', 'placed', 'confirmed', 'processing', 'shipped'] } },
-      { $set: { fulfillmentStatus: 'partially_fulfilled', orderStatus: 'shipped' } }
+      { $set: { fulfillmentStatus: 'partially_fulfilled', orderStatus: 'shipped', ...tracking } }
     );
     return;
   }
@@ -276,7 +283,7 @@ export const applyShiprocketSnapshot = async (
   // Always reconcile the parent order. This repairs legacy/stale order records even
   // when Shiprocket repeats the same terminal shipment status on a later sync.
   if (affectsForwardOrder) {
-    await reconcileOrderFulfilment(shipment.order, currentStatus);
+    await reconcileOrderFulfilment(shipment.order, currentStatus, shipment.awb ?? undefined);
     if (currentStatus === 'delivered') {
       try {
         await InvoiceService.ensureForOrder(String(shipment.order), shipment.deliveredDate ?? undefined);

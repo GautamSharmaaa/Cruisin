@@ -486,6 +486,8 @@ export const LogisticsService = {
         ? 'Fastrr creates the shipment for this order. Use its existing shipment for tracking.'
         : 'Confirm Fastrr shipment ownership before booking a courier');
     }
+    if (await OrderModel.exists({ _id: shipment.order, orderStatus: "cancelled" }))
+      throw new ApiError(409, "This order is cancelled");
     if (shipment.shipmentStatus === "pending_provider")
       throw new ApiError(409, "Provider order creation is already in progress");
     if (!logisticsIsMock() && !shipment.package?.measurementConfirmed)
@@ -518,6 +520,22 @@ export const LogisticsService = {
         new ApiError(404, "Order not found"),
       );
     try {
+      // A Fastrr order may already be in Shiprocket (pushed by its checkout or added by hand): link it, never duplicate.
+      if (order.paymentProvider === "fastrr") {
+        const fastrrOrderId = (await OrderModel.findById(order._id).select("+fastrrOrderId").lean())?.fastrrOrderId;
+        for (const reference of [fastrrOrderId, order.orderNumber]) {
+          const found = reference ? await getLogisticsProvider().findOrderByReference(reference) : undefined;
+          if (!found) continue;
+          claimed.providerOrderId = found.providerOrderId;
+          claimed.sourceOrderId = found.channelOrderId ?? claimed.sourceOrderId;
+          claimed.shipmentStatus = "provider_order_created";
+          await claimed.save();
+          order.fulfillmentStatus = "ready_to_ship";
+          await order.save();
+          await this.reconcileShiprocketShipment(shipmentId, "scheduled_reconciliation").catch(() => undefined);
+          return getShipment(shipmentId);
+        }
+      }
       const result = await getLogisticsProvider().createOrder({
         localOrderId: String(order._id),
         sourceOrderId: claimed.sourceOrderId,
@@ -639,6 +657,7 @@ export const LogisticsService = {
       shipment.rawProviderStatus = result.status;
       shipment.shipmentStatus = "awb_assigned";
       await shipment.save();
+      if (shipment.shipmentType === "forward") await OrderModel.updateOne({ _id: shipment.order }, { trackingNumber: result.awb });
       await audit({
         action: "awb_assigned",
         actorType: adminId ? "admin" : "system",
@@ -889,7 +908,8 @@ export const LogisticsService = {
         createdAt: shipment.createdAt.toISOString(),
       });
       const applied = await applyShiprocketSnapshot(shipment, snapshot, source);
-      await audit({
+      // The background sync runs constantly; only record it when something changed.
+      if (source !== "scheduled_reconciliation" || applied.changed) await audit({
         action: "shiprocket_reconciled",
         actorType: source === "manual_sync" ? "admin" : "system",
         admin: adminId,
@@ -975,13 +995,11 @@ export const LogisticsService = {
       shipment.rawProviderStatus = result.status;
       await shipment.save();
       if (shipment.shipmentType !== "return" && shipment.shipmentType !== "exchange_replacement") {
-        await OrderModel.updateOne(
-          { _id: shipment.order, orderStatus: { $nin: ["delivered", "returned"] } },
-          {
-            $set: { fulfillmentStatus: "cancelled", orderStatus: "cancelled" },
-            $push: { timeline: { status: "cancelled", timestamp: new Date(), note: "Forward shipment cancelled in Shiprocket by an administrator; payment and refund state were not changed" } },
-          },
-        );
+        const current = await OrderModel.findById(shipment.order).select("orderStatus").lean();
+        if (current && !["delivered", "returned", "cancelled"].includes(current.orderStatus)) {
+          const { OrderService } = await import("../order.service.js");
+          await OrderService.cancel(String(shipment.order), "Forward shipment cancelled in Shiprocket by an administrator");
+        }
       }
       await audit({
         action: "shipment_cancelled",
@@ -1000,6 +1018,61 @@ export const LogisticsService = {
     } catch (error) {
       return providerFailure(shipmentId, "shipment_cancel_failed", error);
     }
+  },
+
+  /** Cruisin cancelled the order, so Shiprocket must not keep it open for shipping. */
+  async cancelProviderOrderForOrder(orderId: string): Promise<void> {
+    const shipment = await ShipmentModel.findOne({ order: objectId(orderId), shipmentType: "forward" });
+    if (!shipment) return;
+    if (!shipment.providerOrderId) {
+      if (shipment.shipmentStatus === "pending_provider")
+        throw new LogisticsProviderError("temporary_provider", "The Shiprocket order is still being created", true, 503);
+      shipment.shipmentStatus = "cancelled";
+      await shipment.save();
+      return;
+    }
+    const provider = getLogisticsProvider();
+    try {
+      if (shipment.awb && shipment.shipmentStatus !== "cancelled") await provider.cancelShipment({ awb: shipment.awb });
+      await provider.cancelOrder(shipment.providerOrderId);
+    } catch (error) {
+      if (!/already.{0,20}cancel/i.test(error instanceof Error ? error.message : "")) {
+        await OrderModel.updateOne(
+          { _id: shipment.order, "timeline.status": { $ne: "fastrr_cancel_failed" } },
+          { $push: { timeline: { status: "fastrr_cancel_failed", timestamp: new Date(), note: "Cancelled in Cruisin but not yet in Shiprocket. Cancel it in the Shiprocket panel." } } },
+        );
+        throw error;
+      }
+    }
+    shipment.shipmentStatus = "cancelled";
+    await shipment.save();
+    await audit({ action: "shipment_cancelled", actorType: "system", order: shipment.order, shipment: shipment._id });
+  },
+
+  /**
+   * Keeps status, delivery date and Shiprocket's billed freight current even when no webhook arrives.
+   * Least recently checked first, each shipment at most every 30 minutes.
+   */
+  async syncDueShiprocketShipments(limit = 20): Promise<number> {
+    if (!logisticsConfig.enabled || !(logisticsIsMock() || env.SHIPROCKET_ALLOW_LIVE_READS)) return 0;
+    const now = Date.now();
+    const shipments = await ShipmentModel.find({
+      provider: "shiprocket",
+      $and: [
+        { $or: [{ lastSyncAttemptAt: { $exists: false } }, { lastSyncAttemptAt: { $lte: new Date(now - 30 * 60_000) } }] },
+        {
+          $or: [
+            { shipmentStatus: { $in: activeShiprocketSyncStatuses }, $or: [{ providerOrderId: { $type: "string" } }, { providerShipmentId: { $type: "string" } }] },
+            // Freight is billed after booking, often after delivery, so keep looking until it arrives.
+            { shipmentStatus: { $ne: "cancelled" }, awb: { $type: "string" }, providerBillingStatus: { $ne: "current" }, createdAt: { $gte: new Date(now - 90 * 86_400_000) } },
+          ],
+        },
+      ],
+    }).sort({ lastSyncAttemptAt: 1 }).limit(limit).select("_id").lean();
+    for (const shipment of shipments) {
+      await this.reconcileShiprocketShipment(String(shipment._id), "scheduled_reconciliation").catch(() => undefined);
+    }
+    return shipments.length;
   },
 
   async recordNdrAction(

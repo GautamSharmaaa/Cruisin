@@ -9,6 +9,7 @@ import { ShiprocketShipDialog } from '@/components/logistics/shiprocket-ship-dia
 import { Button } from '@/components/ui/button';
 import { useAdminMe } from '@/hooks/useAdminResources';
 import { useLogisticsAction, useShipments, type Shipment } from '@/hooks/useLogistics';
+import { etaNote } from '@/lib/eta';
 import { formatPrice } from '@/lib/utils';
 
 const formatDate = (value?: string): string => value ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : 'Unavailable';
@@ -42,7 +43,7 @@ export function OrderShippingPanel({ orderId, fastrrHosted = false }: { orderId:
           <div><dt className="text-text-muted">Courier</dt><dd className="mt-1 text-text-primary">{shipment.courierName ?? 'Pending in Shiprocket'}</dd></div>
           <div><dt className="text-text-muted">AWB</dt><dd className="mt-1 break-all font-mono text-text-primary">{shipment.awb ?? 'Pending in Shiprocket'}</dd></div>
           <div><dt className="text-text-muted">Pickup status</dt><dd className="mt-1 text-text-primary">{label(shipment.pickupStatus)}</dd></div>
-          <div><dt className="text-text-muted">Expected delivery</dt><dd className="mt-1 text-text-primary">{formatDate(shipment.estimatedDelivery)}</dd></div>
+          <div><dt className="text-text-muted">Expected delivery</dt><dd className="mt-1 text-text-primary">{formatDate(shipment.estimatedDelivery)}{etaNote(shipment.estimatedDelivery, shipment.shipmentStatus)}</dd></div>
           <div><dt className="text-text-muted">Latest tracking update</dt><dd className="mt-1 text-text-primary">{formatDate(latestScan(shipment)?.timestamp ?? shipment.lastTrackingUpdate)}</dd></div>
           <div><dt className="text-text-muted">Latest location</dt><dd className="mt-1 text-text-primary">{latestScan(shipment)?.location ?? 'Unavailable'}</dd></div>
           <div><dt className="text-text-muted">Last Shiprocket sync</dt><dd className="mt-1 text-text-primary">{formatDate(shipment.lastSuccessfulSyncAt)}</dd></div>

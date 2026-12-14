@@ -56,7 +56,7 @@ afterAll(async () => {
     OrderModel.deleteMany({ user: { $in: users } }),
     CartModel.deleteMany({ user: { $in: users } }),
     ShipmentModel.deleteMany({ order: { $in: orderIds } }),
-    LogisticsJobModel.deleteMany({ dedupeKey: { $in: orderIds.flatMap(id => ['order-created:' + id, 'create-order:' + id]) } })
+    LogisticsJobModel.deleteMany({ dedupeKey: { $in: orderIds.flatMap(id => ['order-created:' + id, 'create-order:' + id, 'cancel-provider-order:' + id]) } })
   ]);
   await mongoose.disconnect();
 });
@@ -263,6 +263,60 @@ describe('Fastrr order webhooks and settlement', () => {
       settings.FASTRR_SHIPMENT_OWNER = originalOwner;
       Object.assign(logisticsConfig, originalConfig);
       await ProductModel.deleteOne({ _id: item!.product });
+    }
+  });
+
+  it('books a Fastrr order in Shiprocket when Cruisin owns shipping, syncs it, and cancels it there with the order', async () => {
+    const { logisticsConfig } = await import('../config/logistics.js');
+    const { LogisticsService } = await import('./logistics/logistics.service.js');
+    const { getLogisticsProvider } = await import('./logistics/provider-factory.js');
+    const booked = await fixture();
+    const linked = await fixture();
+    const originalConfig = { ...logisticsConfig };
+    const originalOwner = settings.FASTRR_SHIPMENT_OWNER;
+    const products = [booked, linked].map(({ order }) => order.items[0]!);
+    try {
+      for (const [index, item] of products.entries()) {
+        await ProductModel.create({
+          _id: item.product, title: 'Cruisin shipped test', slug: 'cruisin-shipped-' + index + '-' + item.product,
+          description: 'Test', richDescription: 'Test', category: new Types.ObjectId(), basePrice: 899,
+          variants: [{ _id: item.variant, sku: 'CRUISIN-SHIP-' + item.variant, size: 'M', color: 'Black', colorHex: '#000000', price: 899, stock: 5 }]
+        });
+      }
+      Object.assign(logisticsConfig, { enabled: true, autoCreateOrder: true });
+      settings.FASTRR_SHIPMENT_OWNER = 'cruisin';
+      const provider = getLogisticsProvider();
+      const create = vi.spyOn(provider, 'createOrder');
+      const cancel = vi.spyOn(provider, 'cancelOrder');
+
+      await OrderService.finalizeFastrr(booked.order.id, booked.details);
+      await OrderModel.updateOne({ _id: booked.order._id }, { $set: { confirmationEmailSentAt: new Date(), customerSnapshotSynchronizedAt: new Date() } });
+      await OrderService.processOrderCreatedOutbox(booked.order.id);
+      expect(await LogisticsJobModel.exists({ dedupeKey: 'create-order:' + booked.order.id })).not.toBeNull();
+      await LogisticsService.createProviderOrderForOrder(booked.order.id);
+      const shipment = await ShipmentModel.findOne({ order: booked.order._id, shipmentType: 'forward' }).lean();
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(shipment?.providerOrderId).toBeTruthy();
+      expect(await LogisticsService.syncDueShiprocketShipments(100)).toBeGreaterThan(0);
+      expect((await ShipmentModel.findById(shipment!._id).lean())?.lastSyncAttemptAt).toBeInstanceOf(Date);
+
+      await OrderService.cancel(booked.order.id);
+      expect(await LogisticsJobModel.exists({ dedupeKey: 'cancel-provider-order:' + booked.order.id })).not.toBeNull();
+      await LogisticsService.cancelProviderOrderForOrder(booked.order.id);
+      expect(cancel).toHaveBeenCalledWith(shipment!.providerOrderId);
+      expect((await ShipmentModel.findById(shipment!._id).lean())?.shipmentStatus).toBe('cancelled');
+
+      // An order Shiprocket already holds is linked, never created a second time.
+      await OrderService.finalizeFastrr(linked.order.id, linked.details);
+      vi.spyOn(provider, 'findOrderByReference').mockResolvedValueOnce({ providerOrderId: '555001', channelOrderId: 'SR-EXISTING' });
+      await LogisticsService.createProviderOrderForOrder(linked.order.id);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(await ShipmentModel.findOne({ order: linked.order._id }).lean()).toMatchObject({ providerOrderId: '555001', sourceOrderId: 'SR-EXISTING' });
+    } finally {
+      vi.restoreAllMocks();
+      settings.FASTRR_SHIPMENT_OWNER = originalOwner;
+      Object.assign(logisticsConfig, originalConfig);
+      await ProductModel.deleteMany({ _id: { $in: products.map(item => item.product) } });
     }
   });
 

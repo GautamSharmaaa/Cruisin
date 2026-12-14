@@ -77,7 +77,7 @@ export const canStartFastrrCheckout = (userId: string): boolean =>
   fastrrConfigured() && Boolean(userId) && (fastrrCheckoutOnly() || isFastrrPilotCustomer(userId));
 // Signed-out shoppers check out in Fastrr and verify their phone there, once.
 export const canStartFastrrGuestCheckout = (): boolean =>
-  fastrrConfigured() && fastrrCheckoutOnly() && env.FASTRR_GUEST_CHECKOUT_ENABLED && env.FASTRR_SHIPMENT_OWNER === 'fastrr';
+  fastrrConfigured() && fastrrCheckoutOnly() && env.FASTRR_GUEST_CHECKOUT_ENABLED;
 const fastrrGuestClaimWindowMs = 24 * 60 * 60_000;
 const claimHash = (claim: string): string => crypto.createHash('sha256').update(claim).digest('hex');
 
@@ -748,6 +748,10 @@ const cancelOrderWithCompensation = async (input: {
   await restoreStock(previous as never, session);
   await releaseCouponRedemption(input.orderId, session);
   if (previous.logisticsQuoteId) await LogisticsQuoteService.release(previous.logisticsQuoteId, session);
+  // Shiprocket keeps its own copy of a booked order; without this a cancelled order could still ship.
+  if (previous.fulfillmentStatus && previous.fulfillmentStatus !== 'unfulfilled') {
+    await LogisticsJobService.enqueue('cancel_provider_order', { orderId: input.orderId }, `cancel-provider-order:${input.orderId}`, 8, { session });
+  }
   const current = OrderModel.findById(input.orderId);
   if (session) current.session(session);
   return await current;
@@ -883,7 +887,6 @@ export const OrderService = {
 
     fastrrClient();
     const cod = quoted?.paymentMode === 'cod';
-    if (hosted && env.FASTRR_SHIPMENT_OWNER !== 'fastrr') throw new ApiError(404, 'Checkout is unavailable');
     const bag = quoted ? await prepareCheckout(userId, quoted, cod ? 'cod' : 'prepaid')
       : { ...await prepareCheckoutBag(userId, input), logisticsQuote: null, shippingMethod: 'standard' as const, shipping: 0 };
     const { cart, items, coupon, settings, subtotal, couponDiscount, bundleDiscount, bundleSaving, discount, logisticsQuote, shippingMethod, shipping } = bag;
@@ -1263,7 +1266,7 @@ export const OrderService = {
     const order = await OrderModel.findById(orderId).select('user shippingAddress confirmationEmailSentAt fulfillmentPreparedAt customerSnapshotSynchronizedAt paymentStatus orderStatus').lean();
     if (!order) return;
     if (!order.fulfillmentPreparedAt) {
-      await prepareFulfillment(orderId);
+      if (order.orderStatus !== 'cancelled') await prepareFulfillment(orderId);
       await OrderModel.updateOne({ _id: orderId, fulfillmentPreparedAt: { $exists: false } }, { $set: { fulfillmentPreparedAt: new Date() } });
     }
     if (!order.confirmationEmailSentAt) {

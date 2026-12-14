@@ -29,6 +29,7 @@ import {
   orderId,
 } from "@/lib/order-cancellation";
 import { formatPrice } from "@/lib/utils";
+import { deliveryCountdown } from "@/lib/delivery-countdown";
 import type { Address, Order } from "@/types/order.types";
 
 const formatDate = (value: string | undefined, includeTime = false): string => {
@@ -158,13 +159,15 @@ const BillBreakdown = ({ order }: { order: Order }): ReactNode => {
 interface OrderDetailsProps {
   order: Order;
   returnWindow?: ShipmentTracking['returnWindow'];
+  expectedDelivery?: string;
   trackingPending: boolean;
   trackingError: boolean;
 }
 
-const OrderDetails = ({ order, returnWindow, trackingPending, trackingError }: OrderDetailsProps): ReactNode => {
+const OrderDetails = ({ order, returnWindow, expectedDelivery, trackingPending, trackingError }: OrderDetailsProps): ReactNode => {
   const id = orderId(order);
   const displayStatus = customerFacingOrderStatus(order);
+  const countdown = ['cancelled', 'delivered', 'returned'].includes(order.orderStatus ?? '') ? undefined : deliveryCountdown(expectedDelivery);
 
   return (
     <>
@@ -465,6 +468,7 @@ const OrderDetails = ({ order, returnWindow, trackingPending, trackingError }: O
                 </dd>
               </div>
             </dl>
+            {countdown ? <p className="mt-4 text-sm text-text-primary">Expected by {formatDate(expectedDelivery)} <span className="text-accent-gold">· {countdown}</span></p> : null}
             <Link
               href={`/account/orders/${id}/tracking`}
               className="mt-5 inline-flex min-h-11 w-full items-center justify-center border border-accent-gold px-4 text-xs uppercase tracking-[0.12em] text-accent-gold transition hover:bg-accent-gold hover:text-text-inverse"
@@ -589,7 +593,7 @@ export default function OrderDetailPage(): ReactNode {
         </section>
       ) : null}
       {order.isLoading ? <DetailSkeleton /> : null}
-      {order.data ? <OrderDetails order={order.data} returnWindow={tracking.data?.returnWindow} trackingPending={tracking.isPending} trackingError={tracking.isError} /> : null}
+      {order.data ? <OrderDetails order={order.data} returnWindow={tracking.data?.returnWindow} expectedDelivery={tracking.data?.shipments.find((shipment) => shipment.type === 'forward')?.estimatedDelivery} trackingPending={tracking.isPending} trackingError={tracking.isError} /> : null}
     </main>
   );
 }

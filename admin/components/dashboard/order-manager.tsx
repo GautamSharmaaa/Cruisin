@@ -15,7 +15,7 @@ import { COPY } from '@/constants/copy';
 import { ORDER_MANAGEMENT_COPY } from '@/constants/order-management';
 import { getOrderDeleteEligibility, useOrderManagementAction, useUpdateOrderStatus } from '@/hooks/useAdminMutations';
 import { formatPrice } from '@/lib/utils';
-import { isCollectedOrder, orderTransitions, type OrderStatus } from '@/lib/order-management';
+import { canCancel, canCancelOrArchive, isCollectedOrder, orderTransitions, type OrderStatus } from '@/lib/order-management';
 import type { OrderDto } from '@/types/dto.types';
 
 export interface OrderManagerProps {
@@ -50,6 +50,8 @@ export function OrderManager({ orders, isLoading, view, onViewChange }: OrderMan
   const [deleteReason, setDeleteReason] = useState('Test order cleanup');
   const [managementError, setManagementError] = useState('');
   const [managementNotice, setManagementNotice] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkRunning, setBulkRunning] = useState(false);
 
   const archiveOrder = (order: OrderDto): void => {
     const id = orderId(order);
@@ -57,6 +59,31 @@ export function OrderManager({ orders, isLoading, view, onViewChange }: OrderMan
     setManagementError('');
     setManagementNotice('');
     management.mutate({ id, action: 'archive' }, { onSuccess: () => setManagementNotice(`${orderLabel(order)} archived. Select Archived or All to review or restore it.`), onError: (error) => setManagementError(error.message) });
+  };
+  const cancelAndArchive = async (targets: OrderDto[]): Promise<void> => {
+    const open = targets.filter((order) => canCancel(order.orderStatus));
+    const paid = open.filter((order) => (order.amountPaid ?? 0) > 0).length;
+    const summary = targets.length === 1 ? orderLabel(targets[0]!) : `${targets.length} orders`;
+    if (!window.confirm(`Cancel and archive ${summary}?\n\n${open.length} will be cancelled and their stock returned. Cancelling cannot be undone; archived orders can be restored.${paid ? `\n${paid} already paid: you will still need to refund the money.` : ''}`)) return;
+    setBulkRunning(true);
+    setManagementError('');
+    setManagementNotice('');
+    const failed: string[] = [];
+    for (const order of targets) {
+      const id = orderId(order);
+      try {
+        // Archive only what was really cancelled, so a refused cancellation stays in the active list.
+        if (canCancel(order.orderStatus)) await updateStatus.mutateAsync({ id, status: 'cancelled', note: notes[id]?.trim() || 'Cancelled and archived by admin' });
+        await management.mutateAsync({ id, action: 'archive' });
+      } catch (error) {
+        failed.push(`${orderLabel(order)}: ${error instanceof Error ? error.message : 'could not be cancelled'}`);
+      }
+    }
+    setSelectedIds([]);
+    setBulkRunning(false);
+    const done = targets.length - failed.length;
+    if (done) setManagementNotice(`${done} ${done === 1 ? 'order' : 'orders'} cancelled and archived.`);
+    if (failed.length) setManagementError(failed.join(' · '));
   };
   const restoreOrder = (order: OrderDto): void => {
     setManagementError('');
@@ -92,6 +119,9 @@ export function OrderManager({ orders, isLoading, view, onViewChange }: OrderMan
       return (!needle || haystack.includes(needle)) && (statusFilter === 'all' || order.orderStatus === statusFilter) && (paymentFilter === 'all' || order.paymentStatus === paymentFilter) && (paymentModeFilter === 'all' || order.paymentMode === paymentModeFilter) && isInDateRange(order.createdAt, dateRange);
     });
   }, [dateRange, orders, paymentFilter, paymentModeFilter, query, statusFilter]);
+
+  // Only rows still on screen are acted on, so a filter change can never cancel a hidden order.
+  const selectedOrders = filteredOrders.filter((order) => selectedIds.includes(orderId(order)) && canCancelOrArchive(order));
 
   const stats = useMemo(() => ({
     total: filteredOrders.length,
@@ -136,6 +166,11 @@ export function OrderManager({ orders, isLoading, view, onViewChange }: OrderMan
       <SelectField label="Payment mode" value={paymentModeFilter} onChange={(event) => setPaymentModeFilter(event.target.value as (typeof paymentModes)[number])} options={paymentModes.map((value) => ({ value, label: value === 'all' ? 'All methods' : value }))} />
     </AdminFilters>
 
+    {selectedOrders.length ? <div className="flex flex-wrap items-center gap-3 border border-border bg-background-elevated p-4" role="region" aria-label="Selected orders">
+      <p className="text-sm text-text-primary">{selectedOrders.length} selected</p>
+      <Button variant="danger" onClick={() => void cancelAndArchive(selectedOrders)} disabled={bulkRunning}><Archive size={15} className="mr-2" />{bulkRunning ? 'Working…' : 'Cancel & archive selected'}</Button>
+      <Button variant="secondary" onClick={() => setSelectedIds([])} disabled={bulkRunning}>Clear</Button>
+    </div> : null}
     <AdminDataTable minWidth={990}>
       <thead className="text-xs uppercase tracking-[0.12em] text-text-secondary"><tr><th className="border-b border-border p-4">Order</th><th className="border-b border-border p-4">Customer</th><th className="border-b border-border p-4">Items</th><th className="border-b border-border p-4">Payment</th><th className="border-b border-border p-4">Fulfilment</th><th className="border-b border-border p-4">Value</th><th className="border-b border-border p-4">Actions</th></tr></thead>
       <tbody>{isLoading ? <tr><td className="p-4 text-text-secondary" colSpan={7}>{COPY.common.loading}</td></tr> : filteredOrders.map((order) => {
@@ -143,13 +178,13 @@ export function OrderManager({ orders, isLoading, view, onViewChange }: OrderMan
         const status = statusesById[id] ?? order.orderStatus;
         const itemCount = order.items?.reduce((sum, item) => sum + item.quantity, 0) ?? 0;
         return <tr key={id} className="border-b border-border-subtle align-top transition hover:bg-background-overlay/60">
-          <td className="p-4">{order.archivedAt ? <span className="mb-2 inline-flex border border-warning/60 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-warning">Archived</span> : null}<Link className="block break-all font-mono text-text-primary hover:text-accent-gold" href={'/orders/' + id}>{orderLabel(order)}</Link><p className="mt-2 text-xs text-text-muted">{order.createdAt ? new Date(order.createdAt).toLocaleString('en-IN') : 'No date'}</p></td>
+          <td className="p-4">{canCancelOrArchive(order) ? <input type="checkbox" aria-label={'Select order ' + orderLabel(order)} className="mb-2 block h-4 w-4 accent-accent-gold" checked={selectedIds.includes(id)} disabled={bulkRunning} onChange={(event) => setSelectedIds((current) => event.target.checked ? [...current, id] : current.filter((value) => value !== id))} /> : null}{order.archivedAt ? <span className="mb-2 inline-flex border border-warning/60 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-warning">Archived</span> : null}<Link className="block break-all font-mono text-text-primary hover:text-accent-gold" href={'/orders/' + id}>{orderLabel(order)}</Link><p className="mt-2 text-xs text-text-muted">{order.createdAt ? new Date(order.createdAt).toLocaleString('en-IN') : 'No date'}</p></td>
           <td className="p-4 text-text-secondary"><p className="text-text-primary">{order.shippingAddress?.fullName ?? 'Guest'}</p><p className="mt-1 text-xs">{order.shippingAddress?.phone ?? 'No phone'}</p><p className="mt-1 text-xs">{[order.shippingAddress?.city, order.shippingAddress?.state].filter(Boolean).join(', ')}</p></td>
           <td className="p-4 text-text-secondary"><p className="text-text-primary">{itemCount} items</p><p className="mt-1 max-w-72 truncate text-xs">{order.items?.map((item) => item.title + ' x' + item.quantity).join(', ') || 'No items'}</p>{order.items?.length ? <div className="mt-2 flex flex-wrap gap-1">{order.items.map((item, index) => <OrderItemImage key={index} image={item.image} title={[item.title, item.color].filter(Boolean).join(' · ')} catalogue={item.imageSource === 'catalogue'} />)}</div> : null}{order.couponCode ? <p className="mt-1 font-mono text-xs text-accent-gold">{order.couponCode}</p> : null}</td>
           <td className="p-4"><StatusPill tone={isCollectedOrder(order) ? 'success' : order.paymentStatus === 'failed' ? 'danger' : 'warning'}>{order.paymentStatus.replaceAll('_', ' ')}</StatusPill><p className="mt-2 text-xs text-text-muted">{order.paymentMode ?? order.paymentMethod ?? 'payment'} · paid {formatPrice(order.amountPaid ?? 0)} · due {formatPrice(order.orderStatus === 'cancelled' ? 0 : order.amountDue ?? order.total)}</p><p className="mt-1 max-w-48 truncate font-mono text-[10px] text-text-muted">{order.razorpayPaymentId ?? ''}</p></td>
           <td className="p-4"><StatusPill tone={order.orderStatus === 'cancelled' ? 'danger' : order.orderStatus === 'delivered' ? 'success' : 'warning'}>{order.orderStatus}</StatusPill><p className="mt-2 text-xs text-text-muted">{order.trackingNumber ?? 'No tracking'}</p>{order.cancellation ? <div className="mt-3 max-w-52 border-l-2 border-danger pl-2 text-xs"><p className="text-text-primary">{order.cancellation.reason}</p>{order.cancellation.details ? <p className="mt-1 line-clamp-2 text-text-muted">{order.cancellation.details}</p> : null}<p className="mt-1 uppercase tracking-[0.08em] text-danger">Refund {order.cancellation.refundStatus.replaceAll('_', ' ')}</p></div> : null}</td>
           <td className="p-4 font-mono text-accent-gold">{formatPrice(order.total)}<p className="mt-1 text-xs text-text-muted">Discount {formatPrice(order.discount ?? 0)}</p></td>
-          <td className="min-w-48 p-4"><AdminDisclosure label="Order actions" accessibleLabel={`Order actions for ${orderLabel(order)}`}><div className="grid min-w-52 gap-2"><SelectField label={'Status for order ' + id} options={statusOptionsFor(order.orderStatus as OrderStatus)} value={status} onChange={(event) => setStatusesById((current) => ({ ...current, [id]: event.target.value as OrderStatus }))} /><Input label={'Tracking for order ' + id} value={tracking[id] ?? order.trackingNumber ?? ''} onChange={(event) => setTracking((current) => ({ ...current, [id]: event.target.value }))} /><Input label={'Admin note for order ' + id} value={notes[id] ?? ''} onChange={(event) => setNotes((current) => ({ ...current, [id]: event.target.value }))} /></div><div className="grid gap-2"><Button aria-label={'Update order ' + id} onClick={() => onUpdate(order)} disabled={updateStatus.isPending}><PackageCheck size={15} className="mr-2" />Update</Button><Link aria-label={'View order ' + id} href={'/orders/' + id} className="inline-flex h-11 items-center justify-center border border-border px-6 text-xs font-medium uppercase tracking-[0.08em] text-text-primary transition hover:border-border-strong"><Eye size={15} className="mr-2" />View</Link>{order.archivedAt ? <Button aria-label={'Restore order ' + id} variant="secondary" onClick={() => restoreOrder(order)} disabled={management.isPending}><RotateCcw size={15} className="mr-2" />Restore</Button> : <Button aria-label={'Archive order ' + id} variant="secondary" onClick={() => archiveOrder(order)} disabled={management.isPending}><Archive size={15} className="mr-2" />Archive</Button>}<Button aria-label={'Delete order ' + id} variant="danger" onClick={() => void inspectDelete(order)} disabled={management.isPending}><Trash2 size={15} className="mr-2" />Delete</Button><Button aria-label={'Details for order ' + id} variant="secondary" onClick={() => setSelectedOrder(order)}><Eye size={15} className="mr-2" />Quick details</Button></div></AdminDisclosure></td>
+          <td className="min-w-48 p-4"><AdminDisclosure label="Order actions" accessibleLabel={`Order actions for ${orderLabel(order)}`}><div className="grid min-w-52 gap-2"><SelectField label={'Status for order ' + id} options={statusOptionsFor(order.orderStatus as OrderStatus)} value={status} onChange={(event) => setStatusesById((current) => ({ ...current, [id]: event.target.value as OrderStatus }))} /><Input label={'Tracking for order ' + id} value={tracking[id] ?? order.trackingNumber ?? ''} onChange={(event) => setTracking((current) => ({ ...current, [id]: event.target.value }))} /><Input label={'Admin note for order ' + id} value={notes[id] ?? ''} onChange={(event) => setNotes((current) => ({ ...current, [id]: event.target.value }))} /></div><div className="grid gap-2"><Button aria-label={'Update order ' + id} onClick={() => onUpdate(order)} disabled={updateStatus.isPending}><PackageCheck size={15} className="mr-2" />Update</Button><Link aria-label={'View order ' + id} href={'/orders/' + id} className="inline-flex h-11 items-center justify-center border border-border px-6 text-xs font-medium uppercase tracking-[0.08em] text-text-primary transition hover:border-border-strong"><Eye size={15} className="mr-2" />View</Link>{order.archivedAt ? <Button aria-label={'Restore order ' + id} variant="secondary" onClick={() => restoreOrder(order)} disabled={management.isPending}><RotateCcw size={15} className="mr-2" />Restore</Button> : <Button aria-label={'Archive order ' + id} variant="secondary" onClick={() => archiveOrder(order)} disabled={management.isPending}><Archive size={15} className="mr-2" />Archive</Button>}{!order.archivedAt && canCancel(order.orderStatus) ? <Button aria-label={'Cancel and archive order ' + id} variant="danger" onClick={() => void cancelAndArchive([order])} disabled={bulkRunning}><Archive size={15} className="mr-2" />Cancel &amp; archive</Button> : null}<Button aria-label={'Delete order ' + id} variant="danger" onClick={() => void inspectDelete(order)} disabled={management.isPending}><Trash2 size={15} className="mr-2" />Delete</Button><Button aria-label={'Details for order ' + id} variant="secondary" onClick={() => setSelectedOrder(order)}><Eye size={15} className="mr-2" />Quick details</Button></div></AdminDisclosure></td>
         </tr>;
       })}{!isLoading && filteredOrders.length === 0 ? <tr><td colSpan={7} className="p-8 text-center text-text-muted">{orders.length === 0 ? COPY.orders.empty : 'No orders match these filters.'}</td></tr> : null}</tbody>
     </AdminDataTable>

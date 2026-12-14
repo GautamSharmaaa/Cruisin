@@ -1003,6 +1003,8 @@ publicMediaRouter.get(
         "Content-Type": result.contentType,
         "Cache-Control": "private, no-store",
         "Referrer-Policy": "no-referrer",
+        // The admin app is on another site; the signed, expiring URL is what protects the photo.
+        "Cross-Origin-Resource-Policy": "cross-origin",
       })
       .send(result.body);
   }),

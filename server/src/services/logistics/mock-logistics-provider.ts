@@ -170,6 +170,12 @@ export class MockLogisticsProvider implements LogisticsProvider {
     return { cancelled: true, status: 'Cancelled' };
   }
 
+  public readonly cancelledOrders = new Set<string>();
+
+  public async cancelOrder(providerOrderId: string): Promise<void> {
+    this.cancelledOrders.add(providerOrderId);
+  }
+
   public async findOrderByReference(_reference: string): Promise<{ providerOrderId: string; channelOrderId?: string } | undefined> {
     return undefined;
   }
