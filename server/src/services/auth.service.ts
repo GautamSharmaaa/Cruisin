@@ -58,8 +58,9 @@ const createOtp = (): string => String(crypto.randomInt(100000, 1000000));
 const phoneEmail = (phone: string): string => 'phone-' + sha256(phone).slice(0, 24) + '@phone.cruisin.local';
 const verificationUrl = (token: string): string => `${env.CLIENT_URL}/verify-email?token=${encodeURIComponent(token)}`;
 
+// The User-Agent header is client-controlled: truncate it rather than fail the sign-in.
 const logSecurityEvent = async (userId: string, type: string, context: RequestContext, riskScore = 0): Promise<void> => {
-  await SecurityEventModel.create({ user: userId, type, ipAddress: context.ipAddress, deviceName: context.deviceFingerprint, riskScore });
+  await SecurityEventModel.create({ user: userId, type, ipAddress: context.ipAddress, userAgent: context.userAgent?.slice(0, 512), deviceName: context.deviceFingerprint, riskScore });
 };
 
 const ensureEmailProvider = async (userId: string, email: string, isVerified: boolean): Promise<void> => {

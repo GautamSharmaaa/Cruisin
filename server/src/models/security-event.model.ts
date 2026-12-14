@@ -8,6 +8,7 @@ const securityEventSchema = new Schema(
     ipAddress: { type: String, trim: true },
     location: { type: String, trim: true },
     deviceName: { type: String, trim: true },
+    userAgent: { type: String, trim: true },
     riskScore: { type: Number, default: 0, min: 0, max: 100 },
     metadata: { type: Map, of: String, default: {} }
   },
