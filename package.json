@@ -49,6 +49,9 @@
     "postcss": "8.5.26",
     "nanoid": "3.3.18",
     "sharp": "0.35.5",
-    "brace-expansion@<2": "1.1.21"
+    "brace-expansion@<2": "1.1.21",
+    "mongodb": {
+      "gcp-metadata": "^8.1.2"
+    }
   }
 }
