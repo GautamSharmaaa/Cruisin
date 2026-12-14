@@ -280,6 +280,10 @@ export function TaskPanel({
     REWORK_REQUIRED: [{ status: "IN_PROGRESS", label: C.start }],
     APPROVED: [{ status: "COMPLETED", label: C.complete }],
   };
+  const actions = canEdit ? (transitions[task.status] ?? []) : [];
+  const canCancel =
+    principal.kind === "admin" &&
+    ["ASSIGNED", "IN_PROGRESS", "REWORK_REQUIRED"].includes(task.status);
   return (
     <div className="ui-stack">
       <div className="ui-row">
@@ -459,44 +463,42 @@ export function TaskPanel({
             </form>
           </Dialog>
         )}
-      <Field label={C.reason}>
-        <Textarea value={reason} onChange={(e) => setReason(e.target.value)} />
-      </Field>
+      {(actions.length > 0 || canCancel) && (
+        <Field label={C.reason}>
+          <Textarea value={reason} onChange={(e) => setReason(e.target.value)} />
+        </Field>
+      )}
       <div className="ui-row">
-        {canEdit &&
-          transitions[task.status]?.map((t) => (
-            <Button
-              disabled={busy}
-              key={t.status}
-              onClick={() =>
-                void mutate(`/tasks/${task._id}/transition`, {
-                  version: task.version,
-                  status: t.status,
-                  reason,
-                })
-              }
-            >
-              {t.label}
-            </Button>
-          ))}
-        {principal.kind === "admin" &&
-          ["ASSIGNED", "IN_PROGRESS", "REWORK_REQUIRED"].includes(
-            task.status,
-          ) && (
-            <Button
-              variant="danger"
-              disabled={busy}
-              onClick={() =>
-                void mutate(`/tasks/${task._id}/transition`, {
-                  version: task.version,
-                  status: "CANCELLED",
-                  reason,
-                })
-              }
-            >
-              {C.cancel}
-            </Button>
-          )}
+        {actions.map((t) => (
+          <Button
+            disabled={busy}
+            key={t.status}
+            onClick={() =>
+              void mutate(`/tasks/${task._id}/transition`, {
+                version: task.version,
+                status: t.status,
+                reason,
+              })
+            }
+          >
+            {t.label}
+          </Button>
+        ))}
+        {canCancel && (
+          <Button
+            variant="danger"
+            disabled={busy}
+            onClick={() =>
+              void mutate(`/tasks/${task._id}/transition`, {
+                version: task.version,
+                status: "CANCELLED",
+                reason,
+              })
+            }
+          >
+            {C.cancel}
+          </Button>
+        )}
       </div>
       {staff.length > 0 &&
         ["ASSIGNED", "IN_PROGRESS", "REWORK_REQUIRED"].includes(
