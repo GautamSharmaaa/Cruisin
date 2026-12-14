@@ -171,6 +171,7 @@ jobs:
       PLAYWRIGHT_API_URL: http://127.0.0.1:8192/api/v1
       PLAYWRIGHT_ADMIN_URL: http://127.0.0.1:3193
       PLAYWRIGHT_EMPLOYEE_URL: http://127.0.0.1:3194
+      PLAYWRIGHT_STOREFRONT_URL: http://127.0.0.1:3192
       SHIPROCKET_ENABLED: 'false'
       LOGISTICS_WORKER_ENABLED: 'false'
     services:
