@@ -2,6 +2,7 @@
 import { UserModel } from '../models/user.model.js';
 import { OrderModel } from '../models/order.model.js';
 import type { PaginatedResult } from '../types/api.types.js';
+import { endAllSessions } from './account-access.js';
 import { ApiError } from '../utils/api-error.js';
 import { normalizeEmail } from '../utils/sanitize.js';
 import { isBusinessOrder, netRevenueFor } from './admin.service.js';
@@ -107,6 +108,9 @@ export const UserService = {
     if (!user) {
       throw new ApiError(404, 'User not found');
     }
+    // Removing access takes effect at once, not when the old sign-in happens to expire.
+    const losesRole = nextRole !== current.role && current.role !== 'customer';
+    if (losesRole || (current.isActive !== false && !nextActive)) await endAllSessions(id);
     return user;
   }
 };

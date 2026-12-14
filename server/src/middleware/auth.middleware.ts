@@ -7,6 +7,7 @@ import type { AccessTokenPayload } from '../types/auth.types.js';
 import { recordPerformanceStage } from '../utils/request-performance.js';
 
 import { CustomerAccessService } from '../services/customer-access.service.js';
+import { signedOutSince } from '../services/account-access.js';
 
 const assistedRoutes = new Set([
   'GET /auth/me', 'GET /auth/addresses',
@@ -28,6 +29,11 @@ const checkAssistedAccess = async (req: Request, payload: AccessTokenPayload): P
   await CustomerAccessService.assertActive(payload);
 };
 
+/** A token whose account has since been removed or demoted no longer counts. */
+const assertStillSignedIn = async (payload: AccessTokenPayload & { iat?: number }): Promise<void> => {
+  if (await signedOutSince(payload.userId, payload.iat)) throw new ApiError(401, 'Please sign in to continue.');
+};
+
 const parseBearer = (header: string | undefined): string => {
   if (!header?.startsWith('Bearer ')) {
     throw new ApiError(401, 'Please sign in to continue.');
@@ -40,6 +46,7 @@ export const requireAuth: RequestHandler = async (req, _res, next): Promise<void
     const payload = recordPerformanceStage('auth', () =>
       jwt.verify(parseBearer(req.headers.authorization), env.JWT_ACCESS_SECRET) as AccessTokenPayload
     );
+    await assertStillSignedIn(payload);
     await checkAssistedAccess(req, payload);
     req.user = payload;
     next();
@@ -59,7 +66,7 @@ export const optionalSession: RequestHandler = async (req, _res, next): Promise<
     } catch {
       // Carts remain available to guests. Protected checkout routes enforce auth separately.
     }
-    if (payload) {
+    if (payload && !await signedOutSince(payload.userId, (payload as AccessTokenPayload & { iat?: number }).iat)) {
       try {
         await checkAssistedAccess(req, payload);
         req.user = payload;

@@ -23,6 +23,10 @@ import { IdentityProviderService, type GoogleIdentity } from './identity-provide
 import { AddressBookService } from './address-book.service.js';
 import { withMongoTransaction } from '../utils/mongo-transaction.js';
 import { findOrCreateFastrrCustomer, phoneEmail } from './fastrr-customer.service.js';
+import {
+  assertCanSignIn, canSignIn, detachUnprovenEmail, emailLinkValue, endAllSessions, hasProvenPhone, isDeletedAccount,
+  readEmailLink, releaseDeletedIdentity, takeOverUnprovenAccount
+} from './account-access.js';
 
 export interface AuthTokens { accessToken: string; refreshToken: string; }
 export interface AuthUserDto { id: string; name: string; email: string; role: string; isVerified: boolean; avatar?: string; phone?: string; whatsappNumber?: string; profileIncomplete?: boolean; }
@@ -62,6 +66,28 @@ const logSecurityEvent = async (userId: string, type: string, context: RequestCo
   await SecurityEventModel.create({ user: userId, type, ipAddress: context.ipAddress, deviceName: context.deviceFingerprint, userAgent: context.userAgent, riskScore });
 };
 
+/** Counts the attempt before the code is compared, so parallel guesses cannot share one count. */
+const claimOtpAttempt = async (filter: Record<string, unknown>) => {
+  const live = { ...filter, verifiedAt: { $exists: false }, expiresAt: { $gt: new Date() } };
+  const request = await OtpModel.findOneAndUpdate(
+    { ...live, $expr: { $lt: ['$attempts', '$maxAttempts'] } },
+    { $inc: { attempts: 1 } },
+    { new: true }
+  ).select('+otpHash');
+  if (request) return request;
+  if (await OtpModel.exists(live)) throw new ApiError(429, 'OTP attempts exceeded');
+  throw new ApiError(400, 'OTP expired');
+};
+
+/** A code is spent once, even when two correct submissions arrive together. */
+const spendOtp = async (requestId: unknown, userId?: string): Promise<void> => {
+  const spent = await OtpModel.updateOne(
+    { _id: requestId, verifiedAt: { $exists: false } },
+    { verifiedAt: new Date(), ...(userId ? { user: userId } : {}) }
+  );
+  if (spent.modifiedCount !== 1) throw new ApiError(400, 'OTP expired');
+};
+
 const ensureEmailProvider = async (userId: string, email: string, isVerified: boolean): Promise<void> => {
   await AuthProviderModel.findOneAndUpdate({ provider: 'email', providerEmail: normalizeEmail(email) }, { user: userId, provider: 'email', providerEmail: normalizeEmail(email), isVerified, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
 };
@@ -81,7 +107,6 @@ const issueTokens = async (payload: AccessTokenPayload, context: RequestContext)
 
 const rotateRefresh = async (refreshToken: string, context: RequestContext): Promise<AuthTokens> => {
   const decoded = verifyRefreshToken(refreshToken);
-  const payload: AccessTokenPayload = { userId: decoded.userId, email: decoded.email, role: decoded.role };
   const tokenHash = sha256(refreshToken);
   const redisStored = await redis.get(refreshKey(decoded.userId, refreshToken));
   const session = redisStored === 'active'
@@ -101,6 +126,13 @@ const rotateRefresh = async (refreshToken: string, context: RequestContext): Pro
     }
     throw new ApiError(401, 'Refresh token revoked');
   }
+  // The role and standing come from the account as it is now, never from the old token.
+  const account = await UserModel.findById(decoded.userId).select('email role isActive status deletedAt');
+  if (!account || !canSignIn(account)) {
+    await redis.del(refreshKey(decoded.userId, refreshToken));
+    throw new ApiError(401, 'Refresh token revoked');
+  }
+  const payload: AccessTokenPayload = { userId: decoded.userId, email: account.email, role: account.role };
   const nextRefreshToken = generateRefreshToken(payload);
   const nextAccessToken = generateAccessToken(payload);
   await Promise.all([
@@ -136,10 +168,10 @@ export const AuthService = {
     await ensureEmailProvider(String(user._id), email, false);
     await UserPreferenceModel.findOneAndUpdate({ user: user._id }, { user: user._id }, { upsert: true, setDefaultsOnInsert: true });
     const token = randomToken();
-    await redis.set('verify:' + token, String(user._id), 'EX', 24 * 60 * 60);
+    await redis.set('verify:' + token, emailLinkValue(String(user._id), email), 'EX', 24 * 60 * 60);
     const url = verificationUrl(token);
     try {
-      await sendEmail({ to: email, subject: 'Verify your Cruisin account', text: 'Verify your account: ' + url, html: '<p><a href="' + url + '">Verify your Cruisin account</a></p>' });
+      await sendEmail({ to: email, subject: 'Verify your Cruisin account', text: 'Verify your account: ' + url + ' If you did not create it, ignore this email.', html: '<p><a href="' + url + '">Verify your Cruisin account</a></p><p>If you did not create this account, ignore this email.</p>' });
     } catch (error) {
       await Promise.allSettled([
         redis.del('verify:' + token),
@@ -157,6 +189,7 @@ export const AuthService = {
     if (!user) throw new ApiError(401, 'Invalid credentials');
     const valid = await bcrypt.compare(input.password, user.passwordHash);
     if (!valid) throw new ApiError(401, 'Invalid credentials');
+    assertCanSignIn(user);
     if (!user.emailVerifiedAt && !user.isVerified) throw new ApiError(403, 'Verify your email before signing in');
     const payload: AccessTokenPayload = { userId: String(user._id), email: user.email, role: user.role };
     const tokens = await issueTokens(payload, context);
@@ -170,7 +203,22 @@ export const AuthService = {
   async googleLogin(input: GoogleIdentity, context: RequestContext = {}): Promise<{ user: AuthUserDto; tokens: AuthTokens }> {
     const email = normalizeEmail(input.email);
     const existingProvider = await AuthProviderModel.findOne({ provider: 'google', providerUserId: input.providerUserId });
-    const existingUser = existingProvider ? await UserModel.findById(existingProvider.user) : await UserModel.findOne({ email });
+    let existingUser = existingProvider ? await UserModel.findById(existingProvider.user) : null;
+    if (existingUser && isDeletedAccount(existingUser)) {
+      await releaseDeletedIdentity(existingUser);
+      existingUser = null;
+    }
+    const linked = Boolean(existingUser);
+    existingUser ??= await UserModel.findOne({ email });
+    if (existingUser) assertCanSignIn(existingUser);
+    // Google proves who owns this address. An account that never confirmed it may belong to someone else.
+    if (existingUser && existingUser.email === email && !existingUser.emailVerifiedAt) {
+      if (!hasProvenPhone(existingUser)) await takeOverUnprovenAccount(existingUser, linked ? input.providerUserId : undefined);
+      else if (!linked) {
+        await detachUnprovenEmail(existingUser);
+        existingUser = null;
+      }
+    }
     const user = existingUser ?? await UserModel.create({ name: sanitizeString(input.name), email, avatar: input.avatar, passwordHash: await bcrypt.hash(randomToken(), 12), isVerified: true, emailVerifiedAt: new Date(), status: 'active' });
     await AuthProviderModel.findOneAndUpdate({ provider: 'google', providerUserId: input.providerUserId }, { user: user._id, provider: 'google', providerUserId: input.providerUserId, providerEmail: email, isVerified: true, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
     await ensureEmailProvider(String(user._id), user.email, true);
@@ -185,7 +233,8 @@ export const AuthService = {
     const user = existingProvider
       ? await UserModel.findById(existingProvider.user)
       : await UserModel.findOne({ email, isActive: true, status: { $ne: 'deleted' } });
-    if (!user || !adminRoles.includes(user.role as AdminRole) || !user.isActive || user.status === 'deleted') throw new ApiError(403, 'Admin access is not assigned to this Google account');
+    if (!user || !adminRoles.includes(user.role as AdminRole) || !canSignIn(user)) throw new ApiError(403, 'Admin access is not assigned to this Google account');
+    if (user.email === email && !user.emailVerifiedAt && !hasProvenPhone(user)) await takeOverUnprovenAccount(user, existingProvider ? input.providerUserId : undefined);
     await AuthProviderModel.findOneAndUpdate({ provider: 'google', providerUserId: input.providerUserId }, { user: user._id, provider: 'google', providerUserId: input.providerUserId, providerEmail: email, isVerified: true, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
     await ensureEmailProvider(String(user._id), user.email, true);
     const payload: AccessTokenPayload = { userId: String(user._id), email: user.email, role: user.role };
@@ -211,9 +260,16 @@ export const AuthService = {
     ]);
   },
   async verifyEmail(token: string): Promise<void> {
-    const userId = await redis.get('verify:' + token);
-    if (!userId) throw new ApiError(400, 'Verification token expired');
-    const user = await UserModel.findByIdAndUpdate(userId, { isVerified: true, emailVerifiedAt: new Date(), status: 'active' }, { new: true });
+    const stored = await redis.get('verify:' + token);
+    if (!stored) throw new ApiError(400, 'Verification token expired');
+    const link = readEmailLink(stored);
+    const account = await UserModel.findById(link.userId);
+    if (!account || !link.matches(account.email)) throw new ApiError(400, 'Verification token expired');
+    const user = await UserModel.findByIdAndUpdate(account._id, {
+      isVerified: true,
+      emailVerifiedAt: new Date(),
+      ...(account.status === 'pending_verification' ? { status: 'active' } : {})
+    }, { new: true });
     if (user) await ensureEmailProvider(String(user._id), user.email, true);
     await redis.del('verify:' + token);
   },
@@ -222,20 +278,34 @@ export const AuthService = {
     const user = await UserModel.findOne({ email });
     if (!user) return;
     const token = randomToken();
-    await redis.set('reset:' + token, String(user._id), 'EX', 30 * 60);
+    await redis.set('reset:' + token, emailLinkValue(String(user._id), email), 'EX', 30 * 60);
     await sendEmail({ to: email, subject: 'Reset your Cruisin password', text: 'Use this reset token: ' + token, html: '<p>Use this reset token: <strong>' + token + '</strong></p>' });
   },
   async resetPassword(token: string, password: string): Promise<void> {
-    const userId = await redis.get('reset:' + token);
-    if (!userId) throw new ApiError(400, 'Reset token expired');
+    const stored = await redis.get('reset:' + token);
+    if (!stored) throw new ApiError(400, 'Reset token expired');
+    const link = readEmailLink(stored);
+    const account = await UserModel.findById(link.userId);
+    if (!account || !canSignIn(account) || !link.matches(account.email)) throw new ApiError(400, 'Reset token expired');
+    const userId = String(account._id);
     const passwordHash = await bcrypt.hash(password, 12);
-    const sessions = await UserSessionModel.find({ user: userId, revokedAt: { $exists: false } }).select('+refreshTokenHash').lean();
-    await Promise.all([
-      UserModel.findByIdAndUpdate(userId, { passwordHash, $unset: { refreshTokenHash: 1 } }),
-      UserSessionModel.updateMany({ user: userId, revokedAt: { $exists: false } }, { revokedAt: new Date() })
-    ]);
-    const keys = sessions.map((session) => refreshKeyFromHash(userId, session.refreshTokenHash));
-    if (keys.length > 0) await redis.del(keys);
+    // The reset link proves the address. It does not prove the phone on an account that only claimed it.
+    if (!account.emailVerifiedAt && hasProvenPhone(account)) {
+      const email = account.email;
+      await detachUnprovenEmail(account);
+      const owner = await UserModel.create({ name: 'Cruisin Member', email, passwordHash, isVerified: true, emailVerifiedAt: new Date(), status: 'active' });
+      await ensureEmailProvider(String(owner._id), email, true);
+      await redis.del('reset:' + token);
+      return;
+    }
+    await endAllSessions(userId);
+    await UserModel.findByIdAndUpdate(userId, {
+      passwordHash,
+      isVerified: true,
+      emailVerifiedAt: account.emailVerifiedAt ?? new Date(),
+      ...(account.status === 'pending_verification' ? { status: 'active' } : {}),
+      $unset: { refreshTokenHash: 1 }
+    });
     await redis.del('reset:' + token);
   },
   async requestOtp(input: OtpRequestInput, context: RequestContext = {}): Promise<OtpRequestResult> {
@@ -254,23 +324,21 @@ export const AuthService = {
     return { requestId: String(request._id), channel: input.channel, cooldownSeconds: 60, expiresAt: expiresAt.toISOString(), developmentCode: env.NODE_ENV === 'development' ? otp : undefined };
   },
   async verifyOtp(input: OtpVerifyInput, context: RequestContext = {}): Promise<{ user: AuthUserDto; tokens: AuthTokens }> {
-    const request = await OtpModel.findById(input.requestId).select('+otpHash');
-    if (!request || request.verifiedAt || request.expiresAt <= new Date()) throw new ApiError(400, 'OTP expired');
-    if (request.attempts >= request.maxAttempts) throw new ApiError(429, 'OTP attempts exceeded');
-    const valid = await bcrypt.compare(input.otp, request.otpHash);
-    request.attempts += 1;
-    if (!valid) {
-      await request.save();
-      throw new ApiError(400, 'Invalid OTP');
-    }
-    request.verifiedAt = new Date();
-    await request.save();
+    const request = await claimOtpAttempt({ _id: input.requestId });
+    if (!await bcrypt.compare(input.otp, request.otpHash)) throw new ApiError(400, 'Invalid OTP');
+    await spendOtp(request._id);
     const phone = normalizePhone(request.phone);
     const provider = 'whatsapp';
     const providerQuery = { provider, providerPhone: phone };
     const existingProvider = await AuthProviderModel.findOne(providerQuery);
-    const existingUser = existingProvider ? await UserModel.findById(existingProvider.user) : await UserModel.findOne({ $or: [{ phone }, { whatsappNumber: phone }] });
-    const user = existingUser ?? await UserModel.create({ name: 'Cruisin Member', email: phoneEmail(phone), phone, whatsappNumber: phone, passwordHash: await bcrypt.hash(randomToken(), 12), isVerified: true, phoneVerifiedAt: new Date(), whatsappVerifiedAt: new Date(), status: 'active' });
+    let existingUser = existingProvider ? await UserModel.findById(existingProvider.user) : null;
+    existingUser ??= await UserModel.findOne({ $or: [{ phone }, { whatsappNumber: phone }] });
+    if (existingUser && isDeletedAccount(existingUser)) {
+      await releaseDeletedIdentity(existingUser);
+      existingUser = null;
+    }
+    if (existingUser) assertCanSignIn(existingUser);
+    const user = existingUser ?? await UserModel.create({ name: 'Cruisin Member', email: phoneEmail(phone), phone, whatsappNumber: phone, passwordHash: await bcrypt.hash(randomToken(), 12), isVerified: true, phoneVerifiedAt: new Date(), status: 'active' });
     await AuthProviderModel.findOneAndUpdate(providerQuery, { user: user._id, provider, providerPhone: phone, isVerified: true, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
     const payload: AccessTokenPayload = { userId: String(user._id), email: user.email, role: user.role };
     const tokens = await issueTokens(payload, context);
@@ -304,9 +372,9 @@ export const AuthService = {
       await AuthProviderModel.deleteOne({ user: userId, provider: 'email' });
       await ensureEmailProvider(userId, nextEmail, false);
       const token = randomToken();
-      await redis.set('verify:' + token, userId, 'EX', 24 * 60 * 60);
+      await redis.set('verify:' + token, emailLinkValue(userId, nextEmail), 'EX', 24 * 60 * 60);
       const url = verificationUrl(token);
-      await sendEmail({ to: nextEmail, subject: 'Verify your Cruisin email', text: 'Verify your email: ' + url, html: '<p><a href="' + url + '">Verify your Cruisin email</a></p>' });
+      await sendEmail({ to: nextEmail, subject: 'Verify your Cruisin email', text: 'Verify your email: ' + url + ' If you did not add it, ignore this email.', html: '<p><a href="' + url + '">Verify your Cruisin email</a></p><p>If you did not add this address to a Cruisin account, ignore this email.</p>' });
     }
     return toUserDto(user);
   },
@@ -333,23 +401,14 @@ export const AuthService = {
     return provider;
   },
   async linkOtpProvider(userId: string, input: OtpVerifyInput, context: RequestContext = {}): Promise<unknown> {
-    const request = await OtpModel.findOne({ _id: input.requestId, purpose: { $in: ['link_account', 'verify_phone'] } }).select('+otpHash');
-    if (!request || request.verifiedAt || request.expiresAt <= new Date()) throw new ApiError(400, 'OTP expired');
-    if (request.attempts >= request.maxAttempts) throw new ApiError(429, 'OTP attempts exceeded');
-    const valid = await bcrypt.compare(input.otp, request.otpHash);
-    request.attempts += 1;
-    if (!valid) {
-      await request.save();
-      throw new ApiError(400, 'Invalid OTP');
-    }
+    const request = await claimOtpAttempt({ _id: input.requestId, purpose: { $in: ['link_account', 'verify_phone'] } });
+    if (!await bcrypt.compare(input.otp, request.otpHash)) throw new ApiError(400, 'Invalid OTP');
     const phone = normalizePhone(request.phone);
     const providerName = 'whatsapp';
     const query = { provider: providerName, providerPhone: phone };
     const existing = await AuthProviderModel.findOne(query);
     if (existing && String(existing.user) !== userId) throw new ApiError(409, 'Provider already linked to another account');
-    request.verifiedAt = new Date();
-    request.user = new Types.ObjectId(userId);
-    await request.save();
+    await spendOtp(request._id, userId);
     const provider = await AuthProviderModel.findOneAndUpdate(query, { user: userId, provider: providerName, providerPhone: phone, isVerified: true, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
     const userUpdate = { phone, whatsappNumber: phone, phoneVerifiedAt: new Date(), whatsappVerifiedAt: new Date() };
     await Promise.all([UserModel.findByIdAndUpdate(userId, userUpdate), logSecurityEvent(userId, providerName + '_provider_linked', context)]);
