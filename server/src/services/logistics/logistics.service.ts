@@ -1056,19 +1056,23 @@ export const LogisticsService = {
   async syncDueShiprocketShipments(limit = 20): Promise<number> {
     if (!logisticsConfig.enabled || !(logisticsIsMock() || env.SHIPROCKET_ALLOW_LIVE_READS)) return 0;
     const now = Date.now();
-    const shipments = await ShipmentModel.find({
-      provider: "shiprocket",
-      $and: [
-        { $or: [{ lastSyncAttemptAt: { $exists: false } }, { lastSyncAttemptAt: { $lte: new Date(now - 30 * 60_000) } }] },
-        {
-          $or: [
-            { shipmentStatus: { $in: activeShiprocketSyncStatuses }, $or: [{ providerOrderId: { $type: "string" } }, { providerShipmentId: { $type: "string" } }] },
-            // Freight is billed after booking, often after delivery, so keep looking until it arrives.
-            { shipmentStatus: { $ne: "cancelled" }, awb: { $type: "string" }, providerBillingStatus: { $ne: "current" }, createdAt: { $gte: new Date(now - 90 * 86_400_000) } },
-          ],
-        },
-      ],
-    }).sort({ lastSyncAttemptAt: 1 }).limit(limit).select("_id").lean();
+    const notTriedFor = (milliseconds: number) => ({ $or: [{ lastSyncAttemptAt: { $exists: false } }, { lastSyncAttemptAt: { $lte: new Date(now - milliseconds) } }] });
+    const oldestFirst = (filter: Record<string, unknown>, count: number) =>
+      ShipmentModel.find({ provider: "shiprocket", ...filter }).sort({ lastSyncAttemptAt: 1 }).limit(count).select("_id").lean();
+    // Parcels on the way come first; they are rechecked every 30 minutes.
+    const active = await oldestFirst({
+      shipmentStatus: { $in: activeShiprocketSyncStatuses },
+      $and: [notTriedFor(30 * 60_000), { $or: [{ providerOrderId: { $type: "string" } }, { providerShipmentId: { $type: "string" } }] }],
+    }, limit);
+    // Freight is billed after booking, often after delivery, so finished parcels are checked once a day with any room left.
+    const awaitingBill = active.length < limit ? await oldestFirst({
+      shipmentStatus: { $nin: [...activeShiprocketSyncStatuses, "cancelled"] },
+      awb: { $type: "string" },
+      providerBillingStatus: { $ne: "current" },
+      createdAt: { $gte: new Date(now - 90 * 86_400_000) },
+      ...notTriedFor(24 * 60 * 60_000),
+    }, limit - active.length) : [];
+    const shipments = [...active, ...awaitingBill];
     for (const shipment of shipments) {
       await this.reconcileShiprocketShipment(String(shipment._id), "scheduled_reconciliation").catch(() => undefined);
     }

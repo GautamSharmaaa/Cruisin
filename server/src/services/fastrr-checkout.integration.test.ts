@@ -297,8 +297,19 @@ describe('Fastrr order webhooks and settlement', () => {
       const shipment = await ShipmentModel.findOne({ order: booked.order._id, shipmentType: 'forward' }).lean();
       expect(create).toHaveBeenCalledTimes(1);
       expect(shipment?.providerOrderId).toBeTruthy();
+      // A finished parcel still waiting for its bill never goes ahead of one that is on the way.
+      const done = await ShipmentModel.create({ ...shipment, _id: new Types.ObjectId(), idempotencyKey: 'done-' + booked.order.id,
+        shipmentStatus: 'delivered', awb: 'DONE' + booked.order.id, providerOrderId: 'done-order-' + booked.order.id,
+        providerShipmentId: 'done-shipment-' + booked.order.id, createdAt: new Date() });
+      const sync = vi.spyOn(LogisticsService, 'reconcileShiprocketShipment').mockResolvedValue({ changed: false });
+      await LogisticsService.syncDueShiprocketShipments(100);
+      const order = sync.mock.calls.map(([id]) => id);
+      expect(order).toContain(String(done._id));
+      expect(order.indexOf(String(shipment!._id))).toBeLessThan(order.indexOf(String(done._id)));
+      sync.mockRestore();
       expect(await LogisticsService.syncDueShiprocketShipments(100)).toBeGreaterThan(0);
       expect((await ShipmentModel.findById(shipment!._id).lean())?.lastSyncAttemptAt).toBeInstanceOf(Date);
+      await done.deleteOne();
 
       await OrderService.cancel(booked.order.id);
       expect(await LogisticsJobModel.exists({ dedupeKey: 'cancel-provider-order:' + booked.order.id })).not.toBeNull();
