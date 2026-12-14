@@ -34,7 +34,9 @@ const historicalUses = async (customerId: string, couponCode: string, session?: 
 
 export const couponUsesForCustomer = async (customerId: string, coupon: CouponForRedemption, session?: ClientSession): Promise<number> => {
   // One after the other: a transaction does not run operations in parallel.
-  const counter = await CouponUsageCounterModel.findOne({ customer: customerId, coupon: coupon._id }).select('usedCount').session(session ?? null).lean();
+  const counterQuery = CouponUsageCounterModel.findOne({ customer: customerId, coupon: coupon._id }).select('usedCount');
+  if (session) counterQuery.session(session);
+  const counter = await counterQuery.lean();
   const legacyUses = await historicalUses(customerId, coupon.code, session);
   return Math.max(counter?.usedCount ?? 0, legacyUses);
 };
