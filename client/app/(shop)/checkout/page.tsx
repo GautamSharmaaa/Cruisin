@@ -293,7 +293,7 @@ export default function CheckoutPage(): ReactNode {
       : visibleCartItems.length === 0 ? COPY.cart.emptyTitle
       : testDiscount && coupon ? COPY.checkout.fastrr.removePilotCoupon
       : cartSyncStatus === 'error' ? 'Could not sync your bag. Return to the bag to try again.'
-      : paymentMessage || (fastrrStatusPath ? 'Checkout is open in Fastrr.' : COPY.checkout.fastrr.opening);
+      : paymentMessage || (fastrrStatusPath ? COPY.checkout.fastrr.open : COPY.checkout.fastrr.opening);
     return <main className="mx-auto max-w-xl px-6 py-32 text-center">
       <p role="status">{message}</p>
       {fastrrStatusPath ? <Link href={fastrrStatusPath} className="mt-6 block text-accent-gold">{COPY.checkout.fastrr.checkStatus}</Link> : null}

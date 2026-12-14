@@ -1,5 +1,5 @@
 // Governed by .rules v1.0
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { mapProduct, type ApiProduct } from '@/lib/product-mapper';
 import type { ApiEnvelope } from '@/types/api.types';
@@ -27,5 +27,7 @@ export const useCartRecommendations = (productIds: string[], enabled = true) => 
     return { ...response.data.data, items: response.data.data.items.map(mapProduct) };
   },
   enabled: enabled && productIds.length > 0,
-  staleTime: 30_000
+  // The current suggestions stay on screen while the next set loads, so the bag never flashes or jumps.
+  placeholderData: keepPreviousData,
+  staleTime: 5 * 60_000
 });

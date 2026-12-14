@@ -170,7 +170,7 @@ for (const width of [1280, 390]) {
     await page.getByRole('link', { name: /Proceed to checkout/i }).click();
     await expect(page.getByText('Fastrr checkout opened')).toBeVisible();
     await expect(page).toHaveURL(/\/cart$/);
-    await expect(page.getByText('Checkout is open in Fastrr.')).toHaveCount(0);
+    await expect(page.getByText('Checkout is open.')).toHaveCount(0);
     expect(sessions).toEqual([expect.objectContaining({
       expectedCartVersion: 0, idempotencyKey: expect.any(String)
     })]);

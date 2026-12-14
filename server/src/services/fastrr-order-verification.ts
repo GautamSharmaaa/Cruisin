@@ -79,17 +79,25 @@ export function verifyFastrrOrder(order: CheckoutSnapshot, details: FastrrOrderD
   const shippingCharge = paise(details.shipping_charges);
   const codCharge = paise(details.cod_charges ?? 0)!;
   const total = paise(details.total_amount_payable);
+  // Coupons are applied inside Fastrr's checkout, so a hosted order takes the discount Fastrr reports (read
+  // server to server) as long as its own figures add up. A quoted order must match Cruisin's discount.
+  const discount = hosted ? paise(details.total_discount ?? 0)! : paise(order.discount)!;
+  // TESTSRC (99% off) also exists in Shiprocket's dashboard: it may only confirm a discount Cruisin itself quoted.
+  const unquotedTestCoupon = discount !== paise(order.discount) &&
+    Boolean(details.coupon_codes?.some(code => code.trim().toUpperCase() === 'TESTSRC'));
   if (!method || shippingCharge === undefined || total === undefined ||
       (!hosted && (method !== order.shippingMethod || shippingCharge !== paise(order.shipping) || codCharge !== paise(order.codFee))) ||
       (hosted && !cod && codCharge > 0) ||
       paise(details.subtotal_price) !== paise(order.subtotal) ||
-      paise(details.total_discount ?? 0) !== paise(order.discount) ||
-      total !== (hosted ? paise(order.subtotal)! - paise(order.discount)! + shippingCharge + codCharge : paise(order.total))) {
+      (!hosted && paise(details.total_discount ?? 0) !== discount) ||
+      (hosted && total <= 0) ||
+      unquotedTestCoupon ||
+      total !== (hosted ? paise(order.subtotal)! - discount + shippingCharge + codCharge : paise(order.total))) {
     const coupons = details.coupon_codes?.length ? ' ' + details.coupon_codes.join(' ') : '';
     const amounts = `Fastrr total ₹${details.total_amount_payable ?? '?'}, discount ₹${details.total_discount ?? 0}${coupons}; reserved total ₹${order.total}`;
     return { state: 'review' as const, reason: `Fastrr delivery or totals differ from the reserved order (${amounts})` };
   }
-  const delivery = { method, shipping: shippingCharge / 100, codFee: codCharge / 100, total: total / 100 };
+  const delivery = { method, shipping: shippingCharge / 100, codFee: codCharge / 100, total: total / 100, discount: discount / 100 };
   const captured = (details.payments ?? []).filter(payment => payment.payment_status === 'Success' && (payment.amount_received ?? 0) > 0);
   if (cod) {
     if (details.payment_type !== 'CASH_ON_DELIVERY' || captured.length || details.payment_status === 'Failed') {

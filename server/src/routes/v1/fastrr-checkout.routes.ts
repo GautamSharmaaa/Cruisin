@@ -73,7 +73,7 @@ fastrrCheckoutRouter.post('/guest/:id/claim', fastrrGuestClaimLimiter, validate(
 fastrrCheckoutRouter.post('/session', requireAuth, validate({ body: checkoutSchema }), asyncHandler(async (
   req: Request<Record<string, string>, unknown, z.infer<typeof checkoutSchema>>, res
 ) => {
-  if (req.user?.assisted) throw new ApiError(403, 'Fastrr checkout is unavailable in assisted access');
+  if (req.user?.assisted) throw new ApiError(403, 'Checkout is unavailable in assisted access');
   const { meta, ...input } = req.body;
   const result = await OrderService.startFastrr(req.user?.userId ?? '', {
     ...input, metaAttribution: await captureMetaCheckout(req, meta)
@@ -83,7 +83,7 @@ fastrrCheckoutRouter.post('/session', requireAuth, validate({ body: checkoutSche
 fastrrCheckoutRouter.post('/hosted-session', requireAuth, validate({ body: hostedCheckoutSchema }), asyncHandler(async (
   req: Request<Record<string, string>, unknown, z.infer<typeof hostedCheckoutSchema>>, res
 ) => {
-  if (req.user?.assisted) throw new ApiError(403, 'Fastrr checkout is unavailable in assisted access');
+  if (req.user?.assisted) throw new ApiError(403, 'Checkout is unavailable in assisted access');
   const { meta, ...input } = req.body;
   const result = await OrderService.startFastrr(req.user?.userId ?? '', {
     ...input, metaAttribution: await captureMetaCheckout(req, meta)

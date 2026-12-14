@@ -122,7 +122,7 @@ export function CompleteTheFit({ context = 'page' }: CompleteTheFitProps): React
         <p className={`shrink-0 self-center text-center text-[9px] uppercase tracking-[0.16em] ${data?.source === 'best_sellers' || !data ? 'hot-selling-shine font-semibold' : 'text-text-muted'}`}>{data?.source === 'manual' ? 'Curated' : data?.source === 'frequently_bought_together' ? 'Bought together' : 'Hot selling'}</p>
       </div>
 
-      {availableProducts.length ? <div className="mt-5 grid snap-x snap-mandatory auto-cols-[32%] grid-flow-col gap-2 overflow-x-auto px-5 [scrollbar-width:none] md:auto-cols-auto md:grid-flow-row md:grid-cols-4 md:gap-3 md:overflow-visible md:px-7 [&::-webkit-scrollbar]:hidden">
+      {availableProducts.length ? <div className="mt-5 grid snap-x snap-proximity overscroll-x-contain auto-cols-[32%] grid-flow-col gap-2 overflow-x-auto px-5 [scrollbar-width:none] md:auto-cols-auto md:grid-flow-row md:grid-cols-4 md:gap-3 md:overflow-visible md:px-7 [&::-webkit-scrollbar]:hidden">
         {availableProducts.slice(0, 8).map((product, index) => {
           const variants = sellableVariants(product);
           const price = Math.min(...variants.map((variant) => variant.price));

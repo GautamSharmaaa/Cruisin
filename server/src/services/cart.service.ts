@@ -6,6 +6,7 @@ import { ProductModel } from '../models/product.model.js';
 import { ApiError } from '../utils/api-error.js';
 import { calculateBundleDiscount, type BundleDiscountProduct } from '../utils/bundle-discount.js';
 import { calculateCouponDiscount } from '../utils/coupon-discount.js';
+import { publicProductProjection } from '../utils/public-product.js';
 import { recordPerformanceStage } from '../utils/request-performance.js';
 import { couponUserUsageLimit, couponUsesForCustomer } from './coupon-redemption.service.js';
 
@@ -49,9 +50,22 @@ const clearCoupon = {
   couponEligibleSubtotal: 0
 };
 
+// The bag is sent to shoppers, so its products carry only the public fields (never cost data).
+const publicProducts = { path: 'items.product', select: publicProductProjection };
+
 const populatedCart = async (owner: Record<string, string>): Promise<unknown> => (
-  await CartModel.findOne(owner).populate('items.product').lean() ?? emptyCart
+  await CartModel.findOne(owner).populate(publicProducts).lean() ?? emptyCart
 );
+
+/** The saved bag with the products already read for it, so they are not read a second time. */
+const cartView = (
+  cart: { toObject: () => { items: Array<{ product: unknown }> } },
+  products: ProductForCart[]
+): unknown => {
+  const byId = new Map(products.map((product) => [idString(product._id), product]));
+  const view = cart.toObject();
+  return { ...view, items: view.items.map((line) => ({ ...line, product: byId.get(idString(line.product)) ?? line.product })) };
+};
 
 const currentVersion = (cart: { version?: number | null }): number => cart.version ?? 0;
 
@@ -82,7 +96,7 @@ const ensureCart = async (owner: Record<string, string>) => {
 
 const loadProducts = async (items: CartLineInput[]): Promise<ProductForCart[]> => {
   const productIds = [...new Set(items.map((item) => item.product).filter((id) => Types.ObjectId.isValid(id)))];
-  return await ProductModel.find({ _id: { $in: productIds } }).lean() as unknown as ProductForCart[];
+  return await ProductModel.find({ _id: { $in: productIds } }).select(publicProductProjection).lean() as unknown as ProductForCart[];
 };
 
 const validatedItems = (items: CartLineInput[], products: ProductForCart[]) => {
@@ -107,7 +121,8 @@ const validatedItems = (items: CartLineInput[], products: ProductForCart[]) => {
 const mutateItems = async (
   owner: Record<string, string>,
   cart: { _id: unknown; version?: number | null },
-  items: Array<{ product: Types.ObjectId; variant: Types.ObjectId; quantity: number; price: number }>
+  items: Array<{ product: Types.ObjectId; variant: Types.ObjectId; quantity: number; price: number }>,
+  products: ProductForCart[]
 ): Promise<unknown> => {
   const version = currentVersion(cart);
   const updated = await CartModel.findOneAndUpdate(
@@ -120,7 +135,7 @@ const mutateItems = async (
     { new: true }
   );
   if (!updated) return throwStaleCart(owner);
-  return updated.populate('items.product');
+  return cartView(updated, products);
 };
 
 const bundleProducts = (products: ProductForCart[]): BundleDiscountProduct[] => products.map((product) => ({
@@ -143,7 +158,7 @@ export const CartService = {
     await ensureExpectedVersion(owner, cart, expectedVersion);
     const products = await recordPerformanceStage('products', () => loadProducts(items));
     const authoritativeItems = recordPerformanceStage('variants', () => validatedItems(items, products));
-    return await recordPerformanceStage('cart.write', () => mutateItems(owner, cart, authoritativeItems));
+    return await recordPerformanceStage('cart.write', () => mutateItems(owner, cart, authoritativeItems, products));
   },
 
   async add(userId: string | undefined, sessionId: string | undefined, input: CartLineInput & VersionedInput): Promise<unknown> {
@@ -156,7 +171,7 @@ export const CartService = {
     else lines.push({ product: input.product, variant: input.variant, quantity: input.quantity });
     const products = await recordPerformanceStage('products', () => loadProducts(lines));
     const authoritativeItems = recordPerformanceStage('variants', () => validatedItems(lines, products));
-    return await recordPerformanceStage('cart.write', () => mutateItems(owner, cart, authoritativeItems));
+    return await recordPerformanceStage('cart.write', () => mutateItems(owner, cart, authoritativeItems, products));
   },
 
   async update(userId: string | undefined, sessionId: string | undefined, input: CartLineInput & VersionedInput): Promise<unknown> {
@@ -170,7 +185,7 @@ export const CartService = {
     item.quantity = input.quantity;
     const products = await recordPerformanceStage('products', () => loadProducts(lines));
     const authoritativeItems = recordPerformanceStage('variants', () => validatedItems(lines, products));
-    return await recordPerformanceStage('cart.write', () => mutateItems(owner, cart, authoritativeItems));
+    return await recordPerformanceStage('cart.write', () => mutateItems(owner, cart, authoritativeItems, products));
   },
 
   async remove(userId: string | undefined, sessionId: string | undefined, product: string, variant: string, expectedVersion?: number): Promise<unknown> {
@@ -183,7 +198,7 @@ export const CartService = {
       .map((item) => ({ product: idString(item.product), variant: idString(item.variant), quantity: item.quantity }));
     const products = remaining.length > 0 ? await recordPerformanceStage('products', () => loadProducts(remaining)) : [];
     const authoritativeItems = recordPerformanceStage('variants', () => validatedItems(remaining, products));
-    return await recordPerformanceStage('cart.write', () => mutateItems(owner, cart, authoritativeItems));
+    return await recordPerformanceStage('cart.write', () => mutateItems(owner, cart, authoritativeItems, products));
   },
 
   async merge(userId: string, sessionId: string): Promise<unknown> {
@@ -192,7 +207,7 @@ export const CartService = {
       CartModel.findOne({ sessionId }),
       ensureCart(owner)
     ]));
-    if (!guestCart?.items.length) return userCart.populate('items.product');
+    if (!guestCart?.items.length) return userCart.populate(publicProducts);
     const merged = new Map<string, CartLineInput>();
     for (const item of [...userCart.items, ...guestCart.items]) {
       const line = { product: idString(item.product), variant: idString(item.variant), quantity: item.quantity };
@@ -204,7 +219,7 @@ export const CartService = {
     const lines = [...merged.values()];
     const products = await recordPerformanceStage('products', () => loadProducts(lines));
     const authoritativeItems = recordPerformanceStage('variants', () => validatedItems(lines, products));
-    const result = await recordPerformanceStage('cart.write', () => mutateItems(owner, userCart, authoritativeItems));
+    const result = await recordPerformanceStage('cart.write', () => mutateItems(owner, userCart, authoritativeItems, products));
     await guestCart.deleteOne();
     return result;
   },
@@ -250,7 +265,7 @@ export const CartService = {
       { new: true }
     ));
     if (!updated) return throwStaleCart(owner);
-    const authoritativeCart = await updated.populate('items.product');
+    const authoritativeCart = cartView(updated, products);
     return {
       coupon: coupon.code,
       type: coupon.type,
@@ -279,6 +294,6 @@ export const CartService = {
       { new: true }
     ));
     if (!updated) return throwStaleCart(owner);
-    return updated.populate('items.product');
+    return updated.populate(publicProducts);
   }
 };

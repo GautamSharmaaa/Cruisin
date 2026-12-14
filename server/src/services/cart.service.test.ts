@@ -27,9 +27,13 @@ const product = (stock = 5, price = 125) => ({
   isArchived: false,
   variants: [{ _id: variantId, enabled: true, stock, price }]
 });
-const productQuery = (value: unknown) => ({ lean: vi.fn().mockResolvedValue(value) });
+const productSelect = vi.fn();
+const productQuery = (value: unknown) => ({ select: productSelect.mockReturnValue({ lean: vi.fn().mockResolvedValue(value) }) });
 const latestCartQuery = (value: unknown) => ({ populate: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue(value) }) });
-const updatedCart = (value: Record<string, unknown>) => ({ ...value, populate: vi.fn().mockResolvedValue(value) });
+const updatedCart = (value: Record<string, unknown>) => ({ ...value, toObject: () => value, populate: vi.fn().mockResolvedValue(value) });
+
+const withProduct = <T extends { items: Array<Record<string, unknown>> }>(cart: T, value: unknown) =>
+  ({ ...cart, items: cart.items.map((line) => ({ ...line, product: value })) });
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -51,6 +55,18 @@ describe('CartService authoritative mutations and version guards', () => {
     expect(cartModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 
+  it('answers a bag change with the public product fields it already read, without reading them again', async () => {
+    cartModel.findOne.mockResolvedValue({ _id: 'cart-1', version: 1, items: [{ product: productId, variant: variantId, quantity: 1 }] });
+    cartModel.findOneAndUpdate.mockResolvedValue(updatedCart({ version: 2, items: [{ product: productId, variant: variantId, quantity: 2, price: 125 }] }));
+    productModel.find.mockReturnValue(productQuery([product()]));
+
+    const bag = await CartService.update(undefined, owner.sessionId, { product: productId, variant: variantId, quantity: 2, expectedVersion: 1 });
+
+    expect(bag).toMatchObject({ version: 2, items: [{ quantity: 2, product: { title: 'Cruisin test piece' } }] });
+    expect(productSelect).toHaveBeenCalledWith(expect.stringContaining('-costPrice -costBreakdown'));
+    expect(productModel.find).toHaveBeenCalledTimes(1);
+  });
+
   it('updates quantity, price, and version in one guarded cart write', async () => {
     const cart = { _id: 'cart-1', version: 7, items: [{ product: productId, variant: variantId, quantity: 1 }] };
     const authoritative = { version: 8, items: [{ product: productId, variant: variantId, quantity: 3, price: 125 }] };
@@ -59,7 +75,7 @@ describe('CartService authoritative mutations and version guards', () => {
     productModel.find.mockReturnValue(productQuery([product(5)]));
 
     await expect(CartService.update(undefined, owner.sessionId, { product: productId, variant: variantId, quantity: 3, expectedVersion: 7 }))
-      .resolves.toEqual(authoritative);
+      .resolves.toEqual(withProduct(authoritative, product(5)));
     expect(cartModel.findOneAndUpdate).toHaveBeenCalledWith(
       { _id: 'cart-1', version: 7 },
       expect.objectContaining({
@@ -78,7 +94,7 @@ describe('CartService authoritative mutations and version guards', () => {
     productModel.find.mockReturnValue(productQuery([product(50)]));
 
     await expect(CartService.add(undefined, owner.sessionId, { product: productId, variant: variantId, quantity: 10, expectedVersion: 0 }))
-      .resolves.toEqual(authoritative);
+      .resolves.toEqual(withProduct(authoritative, product(50)));
   });
 
   it('atomically replaces client seed items with authoritative prices', async () => {
@@ -88,7 +104,7 @@ describe('CartService authoritative mutations and version guards', () => {
     productModel.find.mockReturnValue(productQuery([product(5)]));
 
     await expect(CartService.sync(undefined, owner.sessionId, [{ product: productId, variant: variantId, quantity: 2 }], 0))
-      .resolves.toEqual(authoritative);
+      .resolves.toEqual(withProduct(authoritative, product(5)));
     expect(cartModel.findOneAndUpdate).toHaveBeenNthCalledWith(
       2,
       { _id: 'cart-1', $or: [{ version: 0 }, { version: { $exists: false } }] },
@@ -103,7 +119,7 @@ describe('CartService authoritative mutations and version guards', () => {
     cartModel.findOne.mockResolvedValue(cart);
     cartModel.findOneAndUpdate.mockResolvedValue(updatedCart(authoritative));
 
-    await expect(CartService.remove(undefined, owner.sessionId, productId, variantId, 2)).resolves.toEqual(authoritative);
+    await expect(CartService.remove(undefined, owner.sessionId, productId, variantId, 2)).resolves.toEqual(withProduct(authoritative, product(5)));
     expect(productModel.find).not.toHaveBeenCalled();
   });
 
@@ -126,7 +142,7 @@ describe('CartService authoritative mutations and version guards', () => {
     productModel.find.mockReturnValue(productQuery([product(5)]));
     couponModel.findOne.mockResolvedValue(coupon);
 
-    await expect(CartService.applyCoupon('665f6d8403bd2edc93800003', undefined, 'cruisin10', 9)).resolves.toMatchObject({ coupon: 'CRUISIN10', discount: 25, version: 10, cart: authoritative });
+    await expect(CartService.applyCoupon('665f6d8403bd2edc93800003', undefined, 'cruisin10', 9)).resolves.toMatchObject({ coupon: 'CRUISIN10', discount: 25, version: 10, cart: withProduct(authoritative, product(5)) });
     expect(productModel.find).toHaveBeenCalledTimes(1);
     expect(couponModel.findOne).toHaveBeenCalledTimes(1);
     expect(cartModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
@@ -203,7 +219,7 @@ describe('CartService authoritative mutations and version guards', () => {
     cartModel.findOne.mockResolvedValue({ _id: 'cart-1', version: 3, items: [] });
     cartModel.findOneAndUpdate.mockResolvedValue(updatedCart(authoritative));
 
-    await expect(CartService.removeCoupon(undefined, owner.sessionId, 3)).resolves.toEqual(authoritative);
+    await expect(CartService.removeCoupon(undefined, owner.sessionId, 3)).resolves.toEqual(withProduct(authoritative, product()));
     expect(cartModel.findOneAndUpdate).toHaveBeenCalledWith(
       { _id: 'cart-1', version: 3 },
       expect.objectContaining({

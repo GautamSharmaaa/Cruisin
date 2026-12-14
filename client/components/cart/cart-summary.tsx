@@ -13,7 +13,6 @@ import { COPY } from '@/constants/copy';
 import { BAG_CHECKOUT_URL, ROUTES } from '@/constants/routes';
 import { useCartRecommendations } from '@/hooks/useCartRecommendations';
 import { useFastrrCheckout, useFastrrCheckoutConfig, useFastrrGuestCheckout } from '@/hooks/useCheckout';
-import { ApiRequestError } from '@/lib/api';
 import { combinedCartDiscount, recommendationBundleDiscount } from '@/lib/bundle-discount';
 import { isCustomerVisibleProduct } from '@/lib/customer-state';
 import { loadFastrr } from '@/lib/fastrr';
@@ -58,8 +57,7 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
   const inPlaceFastrr = Boolean(user) && !assisted && fastrrConfig.data?.enabled === true &&
     fastrrConfig.data.hosted === true && !(fastrrConfig.data.testDiscount === true && Boolean(coupon));
   // Signed out: Fastrr verifies the phone once and Cruisin signs this browser in after the order.
-  // Coupons are per customer, so a bag with a coupon still signs in first.
-  const guestInPlaceFastrr = !user && isAuthInitialized && !assisted && fastrrConfig.data?.guest === true && !coupon;
+  const guestInPlaceFastrr = !user && isAuthInitialized && !assisted && fastrrConfig.data?.guest === true;
 
   useEffect(() => {
     if (inPlaceFastrr || guestInPlaceFastrr) loadFastrr().catch(() => undefined);
@@ -118,10 +116,6 @@ export function CartSummary({ subtotal, discount = 0, freeShipping = false, ship
       sdk.addToCart(nativeEvent, result.token, { fallbackUrl: status.toString() });
       trackCheckoutPaymentSelected(metaInput, 'online');
     } catch (error) {
-      if (guest && error instanceof ApiRequestError && error.status === 409 && /coupon/i.test(error.message)) {
-        requestCheckoutAuthentication();
-        return;
-      }
       setFastrrError(error instanceof Error && error.message ? error.message : COPY.checkout.fastrr.unavailable);
     } finally {
       fastrrOpening.current = false;
