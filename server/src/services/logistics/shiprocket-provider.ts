@@ -479,6 +479,10 @@ export class ShiprocketProvider implements LogisticsProvider {
       const failure = responses.find((response): response is PromiseRejectedResult => response.status === 'rejected');
       throw failure?.reason ?? new LogisticsProviderError('temporary_provider', 'Provider reconciliation reads failed', true, 503);
     }
+    // The order request is the last one made; its own status is what says the order was cancelled.
+    const orderResponse = input.providerOrderId ? responses[responses.length - 1] : undefined;
+    const orderRecord = orderResponse?.status === 'fulfilled' ? dataRecord(orderResponse.value) : undefined;
+    const orderCancelled = [orderRecord?.status, orderRecord?.status_name].some((value) => typeof value === 'string' && /^\s*cancell?ed\s*$/i.test(value));
     const directShipment = successful.find((record) => stringValue(record, ['shipment_id', 'id']) === input.providerShipmentId);
     const order = successful.find((record) => Array.isArray(record.shipments));
     const shipment = directShipment ?? (order ? shipmentRecord(order, input.providerShipmentId) : undefined) ?? successful[0];
@@ -525,6 +529,7 @@ export class ShiprocketProvider implements LogisticsProvider {
       }
     }
     return {
+      orderCancelled,
       providerOrderId,
       providerShipmentId,
       awb: tracking?.awb ?? awb,

@@ -75,13 +75,6 @@ const reconcileOrderFulfilment = async (orderId: unknown, status: ShipmentStatus
     );
     return;
   }
-  if (status === 'cancelled') {
-    await OrderModel.updateOne(
-      { _id: orderId, orderStatus: { $nin: ['delivered', 'returned'] } },
-      { $set: { fulfillmentStatus: 'cancelled', orderStatus: 'cancelled' } }
-    );
-    return;
-  }
   if (status === 'rto_delivered') {
     await OrderModel.updateOne({ _id: orderId }, { $set: { fulfillmentStatus: 'returned' } });
     return;
@@ -210,7 +203,11 @@ export const applyShiprocketSnapshot = async (
     shipment.estimatedDelivery = estimatedDelivery;
     changed = true;
   }
-  if (snapshot.status !== previousStatus && canApplyShipmentStatus(previousStatus, snapshot.status)) {
+  // A courier or AWB booking can be dropped while the order stays open in Shiprocket, so only a cancelled
+  // order ends a forward parcel. The order itself is cancelled by OrderService, which also returns the stock.
+  const courierOnlyCancel = snapshot.status === 'cancelled' && !snapshot.orderCancelled
+    && shipment.shipmentType !== 'return' && shipment.shipmentType !== 'exchange_replacement';
+  if (!courierOnlyCancel && snapshot.status !== previousStatus && canApplyShipmentStatus(previousStatus, snapshot.status)) {
     shipment.shipmentStatus = snapshot.status;
     changed = true;
   }

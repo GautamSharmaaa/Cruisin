@@ -195,6 +195,8 @@ export interface ReconcileShipmentInput {
 }
 
 export interface ReconcileShipmentResult extends TrackingResult {
+  /** The whole Shiprocket order is cancelled, not only a courier or AWB booking. */
+  orderCancelled?: boolean;
   providerOrderId?: string;
   providerShipmentId?: string;
   courierId?: number;

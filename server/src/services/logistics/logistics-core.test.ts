@@ -337,18 +337,21 @@ describe('mock provider and status normalization', () => {
     vi.spyOn(reverse, 'save').mockResolvedValue(reverse);
     const cancelled = { status: 'cancelled' as const, rawStatus: 'Cancelled', scans: [] };
 
+    // Only the courier booking was dropped: the parcel stays open and the order is left alone.
     await applyShiprocketSnapshot(forward, cancelled, 'manual_sync');
+    expect(forward.shipmentStatus).toBe('in_transit');
+    await applyShiprocketSnapshot(forward, { ...cancelled, orderCancelled: true }, 'manual_sync');
     await applyShiprocketSnapshot(reverse, cancelled, 'manual_sync');
 
-    expect(orderUpdate).toHaveBeenCalledTimes(1);
+    expect(forward.shipmentStatus).toBe('cancelled');
     expect(returnUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ $or: expect.arrayContaining([{ requestNumber: 'CR-RETURN-CANCEL' }]) }),
       { $set: { reverseShipment: reverse._id } }
     );
-    expect(orderUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ _id: forward.order }),
-      { $set: { fulfillmentStatus: 'cancelled', orderStatus: 'cancelled' } }
-    );
+    // Cancelling an order goes through OrderService, never a bare status change that would keep its stock.
+    // The one update is from the first snapshot, where the parcel was still on its way.
+    expect(orderUpdate).toHaveBeenCalledTimes(1);
+    expect(orderUpdate).toHaveBeenCalledWith(expect.anything(), { $set: { fulfillmentStatus: 'partially_fulfilled', orderStatus: 'shipped' } });
     vi.restoreAllMocks();
   });
 

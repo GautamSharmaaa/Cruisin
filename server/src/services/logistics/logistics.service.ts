@@ -907,6 +907,15 @@ export const LogisticsService = {
         awb: shipment.awb ?? undefined,
         createdAt: shipment.createdAt.toISOString(),
       });
+      if (snapshot.orderCancelled && shipment.shipmentType !== "return" && shipment.shipmentType !== "exchange_replacement") {
+        // Cancelled in the Shiprocket panel: cancel here too. A failure leaves the parcel open so it is retried.
+        const order = await OrderModel.findById(shipment.order).select("orderStatus").lean();
+        if (order && ["pending", "placed", "confirmed", "processing"].includes(order.orderStatus)) {
+          const { OrderService } = await import("../order.service.js");
+          await OrderService.cancel(String(shipment.order), "Cancelled in Shiprocket");
+        }
+        snapshot.status = "cancelled";
+      }
       const applied = await applyShiprocketSnapshot(shipment, snapshot, source);
       // The background sync runs constantly; only record it when something changed.
       if (source !== "scheduled_reconciliation" || applied.changed) await audit({
@@ -1051,7 +1060,7 @@ export const LogisticsService = {
 
   /**
    * Keeps status, delivery date and Shiprocket's billed freight current even when no webhook arrives.
-   * Least recently checked first, each shipment at most every 30 minutes.
+   * Least recently checked first.
    */
   async syncDueShiprocketShipments(limit = 20): Promise<number> {
     if (!logisticsConfig.enabled || !(logisticsIsMock() || env.SHIPROCKET_ALLOW_LIVE_READS)) return 0;
@@ -1059,10 +1068,10 @@ export const LogisticsService = {
     const notTriedFor = (milliseconds: number) => ({ $or: [{ lastSyncAttemptAt: { $exists: false } }, { lastSyncAttemptAt: { $lte: new Date(now - milliseconds) } }] });
     const oldestFirst = (filter: Record<string, unknown>, count: number) =>
       ShipmentModel.find({ provider: "shiprocket", ...filter }).sort({ lastSyncAttemptAt: 1 }).limit(count).select("_id").lean();
-    // Parcels on the way come first; they are rechecked every 30 minutes.
+    // Open parcels come first; they are rechecked every 10 minutes, so a change made in Shiprocket shows soon.
     const active = await oldestFirst({
       shipmentStatus: { $in: activeShiprocketSyncStatuses },
-      $and: [notTriedFor(30 * 60_000), { $or: [{ providerOrderId: { $type: "string" } }, { providerShipmentId: { $type: "string" } }] }],
+      $and: [notTriedFor(10 * 60_000), { $or: [{ providerOrderId: { $type: "string" } }, { providerShipmentId: { $type: "string" } }] }],
     }, limit);
     // Freight is billed after booking, often after delivery, so finished parcels are checked once a day with any room left.
     const awaitingBill = active.length < limit ? await oldestFirst({

@@ -317,11 +317,32 @@ describe('Fastrr order webhooks and settlement', () => {
       expect(cancel).toHaveBeenCalledWith(shipment!.providerOrderId);
       expect((await ShipmentModel.findById(shipment!._id).lean())?.shipmentStatus).toBe('cancelled');
 
+      // An order cancelled in the Shiprocket panel is cancelled here too, and its stock goes back.
+      const external = await fixture();
+      const item = external.order.items[0]!;
+      await ProductModel.create({
+        _id: item.product, title: 'Cruisin shipped test', slug: 'cruisin-shipped-external-' + item.product,
+        description: 'Test', richDescription: 'Test', category: new Types.ObjectId(), basePrice: 899,
+        variants: [{ _id: item.variant, sku: 'CRUISIN-SHIP-' + item.variant, size: 'M', color: 'Black', colorHex: '#000000', price: 899, stock: 5 }]
+      });
+      products.push(item);
+      await OrderService.finalizeFastrr(external.order.id, external.details);
+      await LogisticsService.createProviderOrderForOrder(external.order.id);
+      const parcel = await ShipmentModel.findOne({ order: external.order._id, shipmentType: 'forward' }).lean();
+      const stock = async () => (await ProductModel.findById(item.product).lean())!.variants[0]!.stock;
+      const before = await stock();
+      await provider.cancelOrder(parcel!.providerOrderId!);
+      await LogisticsService.reconcileShiprocketShipment(String(parcel!._id), 'scheduled_reconciliation');
+      expect(await OrderModel.findById(external.order._id).lean()).toMatchObject({ orderStatus: 'cancelled', cancellation: { details: 'Cancelled in Shiprocket' } });
+      expect((await ShipmentModel.findById(parcel!._id).lean())?.shipmentStatus).toBe('cancelled');
+      expect(await stock()).toBe(before + item.quantity);
+      create.mockClear();
+
       // An order Shiprocket already holds is linked, never created a second time.
       await OrderService.finalizeFastrr(linked.order.id, linked.details);
       vi.spyOn(provider, 'findOrderByReference').mockResolvedValueOnce({ providerOrderId: '555001', channelOrderId: 'SR-EXISTING' });
       await LogisticsService.createProviderOrderForOrder(linked.order.id);
-      expect(create).toHaveBeenCalledTimes(1);
+      expect(create).not.toHaveBeenCalled();
       expect(await ShipmentModel.findOne({ order: linked.order._id }).lean()).toMatchObject({ providerOrderId: '555001', sourceOrderId: 'SR-EXISTING' });
     } finally {
       vi.restoreAllMocks();

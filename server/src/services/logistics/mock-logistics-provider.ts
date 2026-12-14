@@ -156,6 +156,7 @@ export class MockLogisticsProvider implements LogisticsProvider {
     const tracked = await this.trackShipment(input);
     return {
       ...tracked,
+      orderCancelled: Boolean(input.providerOrderId && this.cancelledOrders.has(input.providerOrderId)),
       providerOrderId: input.providerOrderId,
       providerShipmentId: input.providerShipmentId,
       courierId: 10,
