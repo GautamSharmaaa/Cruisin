@@ -191,7 +191,8 @@ describe('mock provider and status normalization', () => {
     expect(orderUpdate).toHaveBeenCalledTimes(2);
     expect(orderUpdate).toHaveBeenLastCalledWith(
       expect.objectContaining({ _id: shipment.order }),
-      [expect.objectContaining({ $set: expect.objectContaining({ fulfillmentStatus: 'fulfilled', orderStatus: 'delivered', paymentStatus: expect.any(Object), amountPaid: expect.any(Object), amountDue: expect.any(Object) }) })]
+      [expect.objectContaining({ $set: expect.objectContaining({ fulfillmentStatus: 'fulfilled', orderStatus: 'delivered', paymentStatus: expect.any(Object), amountPaid: expect.any(Object), amountDue: expect.any(Object) }) })],
+      { updatePipeline: true }
     );
     expect(notify).not.toHaveBeenCalled();
     vi.restoreAllMocks();

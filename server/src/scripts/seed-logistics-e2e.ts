@@ -307,14 +307,14 @@ const seed = async (): Promise<void> => {
         refunds: [],
         timeline: [{ status: 'cancelled', timestamp: new Date(), note: 'Explicit isolated test-order deletion fixture' }]
       }
-    ]);
+    ] as never); // seed documents are built loosely; the schema still validates them
     await ShipmentModel.create([
       forwardShipment(fixtureIds.ndrShipment, fixtureIds.ndrOrder, 'CR-E2E-NDR', 'MOCKAWBNDR001', 'awb_assigned'),
       forwardShipment(fixtureIds.rtoShipment, fixtureIds.rtoOrder, 'CR-E2E-RTO', 'MOCKAWBNDR002', 'awb_assigned'),
       forwardShipment(fixtureIds.returnShipment, fixtureIds.returnOrder, 'CR-E2E-RETURN', 'MOCKAWBDELIVERED004', 'delivered'),
       forwardShipment(fixtureIds.exchangeShipment, fixtureIds.exchangeOrder, 'CR-E2E-EXCHANGE', 'MOCKAWBDELIVERED005', 'delivered'),
       forwardShipment(fixtureIds.cancellationShipment, fixtureIds.cancellationOrder, 'CR-E2E-CANCEL', 'MOCKAWBCANCEL006', 'awb_assigned')
-    ]);
+    ] as never); // seed documents are built loosely; the schema still validates them
     console.info(JSON.stringify({
       database: mongoose.connection.name,
       seeded: true,

@@ -64,7 +64,7 @@ const createOtp = (): string => String(crypto.randomInt(100000, 1000000));
 const verificationUrl = (token: string): string => `${env.CLIENT_URL}/verify-email?token=${encodeURIComponent(token)}`;
 
 const logSecurityEvent = async (userId: string, type: string, context: RequestContext, riskScore = 0): Promise<void> => {
-  await SecurityEventModel.create({ user: userId, type, ipAddress: context.ipAddress, deviceName: context.deviceFingerprint, userAgent: context.userAgent, riskScore });
+  await SecurityEventModel.create({ user: userId, type, ipAddress: context.ipAddress, deviceName: context.deviceFingerprint, riskScore });
 };
 
 /** Counts the attempt before the code is compared, so parallel guesses cannot share one count. */
@@ -73,7 +73,7 @@ const claimOtpAttempt = async (filter: Record<string, unknown>) => {
   const request = await OtpModel.findOneAndUpdate(
     { ...live, $expr: { $lt: ['$attempts', '$maxAttempts'] } },
     { $inc: { attempts: 1 } },
-    { new: true }
+    { returnDocument: 'after' }
   ).select('+otpHash');
   if (request) return request;
   if (await OtpModel.exists(live)) throw new ApiError(429, 'OTP attempts exceeded');
@@ -90,7 +90,7 @@ const spendOtp = async (requestId: unknown, userId?: string): Promise<void> => {
 };
 
 const ensureEmailProvider = async (userId: string, email: string, isVerified: boolean): Promise<void> => {
-  await AuthProviderModel.findOneAndUpdate({ provider: 'email', providerEmail: normalizeEmail(email) }, { user: userId, provider: 'email', providerEmail: normalizeEmail(email), isVerified, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
+  await AuthProviderModel.findOneAndUpdate({ provider: 'email', providerEmail: normalizeEmail(email) }, { user: userId, provider: 'email', providerEmail: normalizeEmail(email), isVerified, linkedAt: new Date() }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
 };
 
 const issueTokens = async (payload: AccessTokenPayload, context: RequestContext): Promise<AuthTokens> => {
@@ -114,7 +114,7 @@ const rotateRefresh = async (refreshToken: string, context: RequestContext): Pro
     ? await UserSessionModel.findOneAndUpdate(
         { user: decoded.userId, refreshTokenHash: tokenHash, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } },
         { revokedAt: new Date(), lastActive: new Date() },
-        { new: true }
+        { returnDocument: 'after' }
       ).select('+refreshTokenHash')
     : null;
   if (!session) {
@@ -224,7 +224,7 @@ export const AuthService = {
     }
     const user = existingUser ?? await UserModel.create({ name: sanitizeString(input.name), email, avatar: input.avatar, passwordHash: await bcrypt.hash(randomToken(), 12), isVerified: true, emailVerifiedAt: new Date(), status: 'active' });
     if (deletedAccountId) await carryCouponUses(deletedAccountId, String(user._id));
-    await AuthProviderModel.findOneAndUpdate({ provider: 'google', providerUserId: input.providerUserId }, { user: user._id, provider: 'google', providerUserId: input.providerUserId, providerEmail: email, isVerified: true, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    await AuthProviderModel.findOneAndUpdate({ provider: 'google', providerUserId: input.providerUserId }, { user: user._id, provider: 'google', providerUserId: input.providerUserId, providerEmail: email, isVerified: true, linkedAt: new Date() }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
     await ensureEmailProvider(String(user._id), user.email, true);
     const payload: AccessTokenPayload = { userId: String(user._id), email: user.email, role: user.role };
     const tokens = await issueTokens(payload, context);
@@ -239,7 +239,7 @@ export const AuthService = {
       : await UserModel.findOne({ email, isActive: true, status: { $ne: 'deleted' } });
     if (!user || !adminRoles.includes(user.role as AdminRole) || !canSignIn(user)) throw new ApiError(403, 'Admin access is not assigned to this Google account');
     if (user.email === email && !user.emailVerifiedAt && !hasProvenPhone(user)) await takeOverUnprovenAccount(user, existingProvider ? input.providerUserId : undefined);
-    await AuthProviderModel.findOneAndUpdate({ provider: 'google', providerUserId: input.providerUserId }, { user: user._id, provider: 'google', providerUserId: input.providerUserId, providerEmail: email, isVerified: true, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    await AuthProviderModel.findOneAndUpdate({ provider: 'google', providerUserId: input.providerUserId }, { user: user._id, provider: 'google', providerUserId: input.providerUserId, providerEmail: email, isVerified: true, linkedAt: new Date() }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
     await ensureEmailProvider(String(user._id), user.email, true);
     const payload: AccessTokenPayload = { userId: String(user._id), email: user.email, role: user.role };
     const tokens = await issueTokens(payload, context);
@@ -273,7 +273,7 @@ export const AuthService = {
       isVerified: true,
       emailVerifiedAt: new Date(),
       ...(account.status === 'pending_verification' ? { status: 'active' } : {})
-    }, { new: true });
+    }, { returnDocument: 'after' });
     if (user) await ensureEmailProvider(String(user._id), user.email, true);
     await redis.del('verify:' + token);
   },
@@ -333,7 +333,7 @@ export const AuthService = {
     await spendOtp(request._id);
     const phone = normalizePhone(request.phone);
     const provider = 'whatsapp';
-    const providerQuery = { provider, providerPhone: phone };
+    const providerQuery = { provider: provider as 'whatsapp', providerPhone: phone };
     const existingProvider = await AuthProviderModel.findOne(providerQuery);
     let existingUser = existingProvider ? await UserModel.findById(existingProvider.user) : null;
     existingUser ??= await UserModel.findOne({ $or: [{ phone }, { whatsappNumber: phone }] });
@@ -346,11 +346,11 @@ export const AuthService = {
     if (existingUser) assertCanSignIn(existingUser);
     const user = existingUser ?? await UserModel.create({ name: 'Cruisin Member', email: phoneEmail(phone), phone, whatsappNumber: phone, passwordHash: await bcrypt.hash(randomToken(), 12), isVerified: true, phoneVerifiedAt: new Date(), status: 'active' });
     if (deletedAccountId) await carryCouponUses(deletedAccountId, String(user._id));
-    await AuthProviderModel.findOneAndUpdate(providerQuery, { user: user._id, provider, providerPhone: phone, isVerified: true, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    await AuthProviderModel.findOneAndUpdate(providerQuery, { user: user._id, provider, providerPhone: phone, isVerified: true, linkedAt: new Date() }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
     const payload: AccessTokenPayload = { userId: String(user._id), email: user.email, role: user.role };
     const tokens = await issueTokens(payload, context);
     const identityUpdate = { phone, whatsappNumber: phone, phoneVerifiedAt: new Date(), whatsappVerifiedAt: new Date() };
-    const updatedUser = await UserModel.findByIdAndUpdate(user._id, { ...identityUpdate, lastLogin: new Date(), isVerified: true, status: 'active' }, { new: true });
+    const updatedUser = await UserModel.findByIdAndUpdate(user._id, { ...identityUpdate, lastLogin: new Date(), isVerified: true, status: 'active' }, { returnDocument: 'after' });
     await logSecurityEvent(String(user._id), provider + '_otp_login', context);
     return { user: toUserDto(updatedUser ?? user), tokens };
   },
@@ -372,7 +372,7 @@ export const AuthService = {
     const user = await UserModel.findByIdAndUpdate(
       userId,
       isClaimingEmail ? { ...profileInput, email: nextEmail, $unset: { emailVerifiedAt: 1 } } : profileInput,
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!user) throw new ApiError(404, 'User not found');
     if (isClaimingEmail) {
@@ -403,7 +403,7 @@ export const AuthService = {
     const query = { provider: 'google' as const, providerUserId: input.providerUserId };
     const existing = await AuthProviderModel.findOne(query);
     if (existing && String(existing.user) !== userId) throw new ApiError(409, 'Provider already linked to another account');
-    const provider = await AuthProviderModel.findOneAndUpdate(query, { user: userId, provider: 'google', providerUserId: input.providerUserId, providerEmail: normalizeEmail(input.email), isVerified: true, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    const provider = await AuthProviderModel.findOneAndUpdate(query, { user: userId, provider: 'google', providerUserId: input.providerUserId, providerEmail: normalizeEmail(input.email), isVerified: true, linkedAt: new Date() }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
     await logSecurityEvent(userId, 'google_provider_linked', context);
     return provider;
   },
@@ -412,11 +412,11 @@ export const AuthService = {
     if (!await bcrypt.compare(input.otp, request.otpHash)) throw new ApiError(400, 'Invalid OTP');
     const phone = normalizePhone(request.phone);
     const providerName = 'whatsapp';
-    const query = { provider: providerName, providerPhone: phone };
+    const query = { provider: providerName as 'whatsapp', providerPhone: phone };
     const existing = await AuthProviderModel.findOne(query);
     if (existing && String(existing.user) !== userId) throw new ApiError(409, 'Provider already linked to another account');
     await spendOtp(request._id, userId);
-    const provider = await AuthProviderModel.findOneAndUpdate(query, { user: userId, provider: providerName, providerPhone: phone, isVerified: true, linkedAt: new Date() }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    const provider = await AuthProviderModel.findOneAndUpdate(query, { user: userId, provider: providerName, providerPhone: phone, isVerified: true, linkedAt: new Date() }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
     const userUpdate = { phone, whatsappNumber: phone, phoneVerifiedAt: new Date(), whatsappVerifiedAt: new Date() };
     await Promise.all([UserModel.findByIdAndUpdate(userId, userUpdate), logSecurityEvent(userId, providerName + '_provider_linked', context)]);
     return provider;
@@ -429,12 +429,12 @@ export const AuthService = {
   },
   async addAddress(userId: string, input: Record<string, unknown>): Promise<unknown> {
     if (input.isDefault) await UserModel.findByIdAndUpdate(userId, { $set: { 'addresses.$[].isDefault': false } });
-    const user = await UserModel.findByIdAndUpdate(userId, { $push: { addresses: input } }, { new: true, runValidators: true });
+    const user = await UserModel.findByIdAndUpdate(userId, { $push: { addresses: input } }, { returnDocument: 'after', runValidators: true });
     if (!user) throw new ApiError(404, 'User not found');
     return user.addresses;
   },
   async removeAddress(userId: string, addressId: string): Promise<unknown> {
-    const user = await UserModel.findByIdAndUpdate(userId, { $pull: { addresses: { _id: addressId } } }, { new: true });
+    const user = await UserModel.findByIdAndUpdate(userId, { $pull: { addresses: { _id: addressId } } }, { returnDocument: 'after' });
     if (!user) throw new ApiError(404, 'User not found');
     return user.addresses;
   },
@@ -448,7 +448,7 @@ export const AuthService = {
   },
   async updateAddressBook(userId: string, addressId: string, input: Partial<AddressBookInput>): Promise<unknown> {
     if (input.isDefault) await AddressModel.updateMany({ user: userId }, { isDefault: false });
-    const address = await AddressModel.findOneAndUpdate({ _id: addressId, user: userId }, input, { new: true, runValidators: true });
+    const address = await AddressModel.findOneAndUpdate({ _id: addressId, user: userId }, input, { returnDocument: 'after', runValidators: true });
     if (!address) throw new ApiError(404, 'Address not found');
     return address;
   },
@@ -457,10 +457,10 @@ export const AuthService = {
     if (result.deletedCount === 0) throw new ApiError(404, 'Address not found');
   },
   async preferences(userId: string): Promise<unknown> {
-    return UserPreferenceModel.findOneAndUpdate({ user: userId }, { user: userId }, { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
+    return UserPreferenceModel.findOneAndUpdate({ user: userId }, { user: userId }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }).lean();
   },
   async updatePreferences(userId: string, input: PreferenceInput): Promise<unknown> {
-    return UserPreferenceModel.findOneAndUpdate({ user: userId }, input, { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true }).lean();
+    return UserPreferenceModel.findOneAndUpdate({ user: userId }, input, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true }).lean();
   },
   async sessions(userId: string): Promise<unknown[]> {
     return UserSessionModel.find({ user: userId, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } }).sort({ lastActive: -1 }).select('-refreshTokenHash').lean();

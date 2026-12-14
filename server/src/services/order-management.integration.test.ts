@@ -7,7 +7,8 @@ import { OrderManagementService } from './order-management.service.js';
 const prefix = 'CR-ORDER-MGMT-QA-';
 const adminId = new Types.ObjectId().toString();
 const address = { fullName: 'Test Customer', phone: '9000000000', line1: 'Test address', city: 'Bengaluru', state: 'Karnataka', postalCode: '560001', country: 'India' };
-const order = (suffix: string, patch: Record<string, unknown> = {}) => ({
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const order = (suffix: string, patch: Record<string, unknown> = {}): any => ({
   user: new Types.ObjectId(),
   items: [{ product: new Types.ObjectId(), variant: new Types.ObjectId(), title: 'Test Tee', sku: `TEST-${suffix}`, quantity: 1, price: 100, image: 'https://example.invalid/test.jpg' }],
   shippingAddress: address,

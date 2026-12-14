@@ -117,7 +117,7 @@ export const LogisticsNotificationService = {
       const preferences = await UserPreferenceModel.findOneAndUpdate(
         { user: user._id },
         { $setOnInsert: { user: user._id } },
-        { upsert: true, new: true, setDefaultsOnInsert: true }
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
       ).lean();
       const orderNumber = order.orderNumber ?? String(order._id);
       const { title, body } = renderLogisticsNotification(input.eventType, orderNumber);

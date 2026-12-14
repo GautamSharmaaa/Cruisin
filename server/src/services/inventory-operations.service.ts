@@ -1,3 +1,4 @@
+import type { BuiltFilter } from '../utils/query-filter.js';
 import { literalSearch } from "../utils/literal-search.js";
 import { stockActor } from "./stock-actor-context.js";
 import { authorizeAttachments } from "./media/media.service.js";
@@ -55,8 +56,8 @@ export const recordOrderStockMovement = async (
     await StockMovementModel.create(
       [
         {
-          product: item.product,
-          variant: item.variant,
+          product: item.product as Types.ObjectId,
+          variant: item.variant as Types.ObjectId,
           sku: variant.sku,
           delta,
           reason,
@@ -144,7 +145,7 @@ export const applyStockApproval = async (
         "variants.$.damagedStock": data.damagedDelta,
       },
     },
-    { new: true, session },
+    { returnDocument: 'after', session },
   );
   if (!updated)
     throw new ApiError(
@@ -205,7 +206,7 @@ const packingAccess = async (
   const order = await OrderModel.findOne({
     _id: orderId,
     orderStatus: { $nin: ["cancelled", "delivered", "refunded"] },
-  }).session(session ?? null);
+  } as BuiltFilter).session(session ?? null);
   if (!order) throw new ApiError(409, "Order cannot be packed");
   return order;
 };

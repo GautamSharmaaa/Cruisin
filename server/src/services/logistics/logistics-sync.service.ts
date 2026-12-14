@@ -64,7 +64,8 @@ const reconcileOrderFulfilment = async (orderId: unknown, status: ShipmentStatus
         paymentStatus: { $cond: [{ $and: [{ $or: [{ $eq: ['$paymentMode', 'cod'] }, { $eq: ['$paymentMethod', 'cod'] }] }, { $in: ['$paymentStatus', ['cod_pending', 'paid']] }] }, 'cod_collected', '$paymentStatus'] },
         amountPaid: { $cond: [{ $and: [{ $or: [{ $eq: ['$paymentMode', 'cod'] }, { $eq: ['$paymentMethod', 'cod'] }] }, { $in: ['$paymentStatus', ['cod_pending', 'paid']] }] }, '$total', '$amountPaid'] },
         amountDue: { $cond: [{ $and: [{ $or: [{ $eq: ['$paymentMode', 'cod'] }, { $eq: ['$paymentMethod', 'cod'] }] }, { $in: ['$paymentStatus', ['cod_pending', 'paid']] }] }, 0, '$amountDue'] }
-      } }]
+      } }],
+      { updatePipeline: true }
     );
     return;
   }
@@ -123,7 +124,7 @@ const synchronizeReturnRequest = async (
     await ReturnRequestModel.updateOne(identity, { $set: { reverseShipment: shipment._id } });
     return;
   }
-  const allowedCurrentStatuses: Record<ReturnWorkflowStatus, string[]> = {
+  const allowedCurrentStatuses: Record<ReturnWorkflowStatus, Array<'approved' | ReturnWorkflowStatus>> = {
     reverse_pickup: ['approved'],
     in_transit: ['approved', 'reverse_pickup'],
     warehouse_received: ['approved', 'reverse_pickup', 'in_transit']

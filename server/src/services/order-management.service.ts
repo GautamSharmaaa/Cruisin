@@ -93,7 +93,7 @@ export const OrderManagementService = {
     const order = await OrderModel.findOneAndUpdate(
       { _id: objectId(id), archivedAt: { $exists: false } },
       { $set: { archivedAt: new Date(), archivedBy: objectId(adminId), archiveReason: reason?.trim() || undefined } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (order) return order;
     const existing = await OrderModel.findById(id);
@@ -102,7 +102,7 @@ export const OrderManagementService = {
   },
 
   async restore(id: string): Promise<unknown> {
-    const order = await OrderModel.findByIdAndUpdate(objectId(id), { $unset: { archivedAt: 1, archivedBy: 1, archiveReason: 1 } }, { new: true });
+    const order = await OrderModel.findByIdAndUpdate(objectId(id), { $unset: { archivedAt: 1, archivedBy: 1, archiveReason: 1 } }, { returnDocument: 'after' });
     if (!order) throw new ApiError(404, 'Order not found');
     return order;
   },

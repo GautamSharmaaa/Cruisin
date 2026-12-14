@@ -1,3 +1,4 @@
+import type { BuiltFilter } from '../../utils/query-filter.js';
 import {CMSSectionModel,CMSVersionModel,CMSMediaModel} from '../../models/cms.model.js';
 import {ReturnRequestModel} from "../../models/return-request.model.js";
 import {UnitInspectionModel,OperationsExceptionModel} from "../../models/physical-unit.model.js";
@@ -101,7 +102,7 @@ const ownedOrVisible = async (ctx: OperationsContext, id: string) => {
       await ApprovalRequestModel.exists({
         kind: { $in: reviewKinds },
         $or: [{ evidence: id }, { "proposed.attachments": id }],
-      })
+      } as BuiltFilter)
     )
       return asset;
     const employee = await EmployeeModel.findById(ctx.actor.id);
@@ -133,12 +134,12 @@ const ownedOrVisible = async (ctx: OperationsContext, id: string) => {
           ],
         },
       ],
-    });
+    } as BuiltFilter);
     const parcelEvidence = await FulfillmentRecordModel.exists({
       order: { $in: assigned.map((t) => t.order) },
       evidence: id,
-    });
-    const historical=await UnitInspectionModel.exists({unitId:{$in:assigned.map(t=>t.unit).filter(Boolean)},"snapshot.evidence":id});
+    } as BuiltFilter);
+    const historical=await UnitInspectionModel.exists({unitId:{$in:assigned.map(t=>t.unit).filter(Boolean)},"snapshot.evidence":id} as BuiltFilter);
     if (unitEvidence || parcelEvidence||historical) return asset;
   }
   throw new ApiError(404, "Media not found");

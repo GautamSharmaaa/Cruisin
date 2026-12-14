@@ -7,7 +7,8 @@ import { AdminService } from './admin.service.js';
 
 const batch = 'ANALYTICS_CORRECTNESS_QA';
 const address = { fullName: 'Analytics Test', phone: '9000000000', line1: 'Test address', city: 'Bengaluru', state: 'Karnataka', postalCode: '560001', country: 'India' };
-const base = (suffix: string, createdAt: Date, patch: Record<string, unknown> = {}) => ({
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const base = (suffix: string, createdAt: Date, patch: Record<string, unknown> = {}): any => ({
   user: new Types.ObjectId(),
   items: [{ product: new Types.ObjectId(), variant: new Types.ObjectId(), title: 'Analytics Tee', sku: `AN-${suffix}`, quantity: 1, price: 100, image: 'https://example.invalid/test.jpg' }],
   shippingAddress: address,

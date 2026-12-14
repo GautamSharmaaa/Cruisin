@@ -1,3 +1,4 @@
+import type { BuiltFilter } from '../utils/query-filter.js';
 import { publishedSop, publishedSopPipeline } from "./sop-access.service.js";
 import { literalSearch } from "../utils/literal-search.js";
 import { authorizeAttachments } from "./media/media.service.js";
@@ -81,7 +82,7 @@ export const SopService = {
         pages: Math.ceil(total / page.limit),
       };
     }
-    const filter = { ...scope, ...q };
+    const filter: BuiltFilter = { ...scope, ...q };
     const [items, total] = await Promise.all([
       SopDocumentModel.find(filter)
         .sort({ updatedAt: -1 })
@@ -129,7 +130,7 @@ export const SopService = {
       const sop = await SopDocumentModel.findOneAndUpdate(
         { _id: id, version },
         { $set: { ...changes, status: "DRAFT" }, $inc: { version: 1 } },
-        { new: true, session },
+        { returnDocument: 'after', session },
       );
       if (!sop) throw new ApiError(409, "SOP changed; reload");
       await audit(
@@ -161,7 +162,7 @@ export const SopService = {
           $set: { status: "PUBLISHED", publishedVersion: version + 1 },
           $inc: { version: 1 },
         },
-        { new: true, session },
+        { returnDocument: 'after', session },
       );
       if (!sop) throw new ApiError(409, "SOP changed or is not a draft");
       await SopVersionModel.create(
@@ -195,7 +196,7 @@ export const SopService = {
       const sop = await SopDocumentModel.findOneAndUpdate(
         { _id: id, version, status: "DRAFT" },
         { $set: { status: "REVIEW" }, $inc: { version: 1 } },
-        { new: true, session },
+        { returnDocument: 'after', session },
       );
       if (!sop) throw new ApiError(409, "Current draft required");
       const [request] = await ApprovalRequestModel.create(

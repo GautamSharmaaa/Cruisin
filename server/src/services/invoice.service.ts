@@ -1,5 +1,6 @@
 // Governed by .rules v1.0
-import { Types, type FilterQuery, type PipelineStage } from "mongoose";
+import type { BuiltFilter } from '../utils/query-filter.js';
+import { Types, type PipelineStage } from "mongoose";
 import { InvoiceCounterModel } from "../models/invoice-counter.model.js";
 import { InvoiceDownloadStatusModel } from "../models/invoice-download-status.model.js";
 import { InvoiceModel, type InvoiceDocument } from "../models/invoice.model.js";
@@ -216,8 +217,8 @@ const normalizeAddress = (
   country: address.country ?? "India",
 });
 
-const buildMatch = (filters: InvoiceFilters): FilterQuery<InvoiceDocument> => {
-  const match: FilterQuery<InvoiceDocument> = {};
+const buildMatch = (filters: InvoiceFilters): BuiltFilter => {
+  const match: BuiltFilter = {};
   if (filters.search) {
     const search = new RegExp(regexEscape(filters.search.trim()), "i");
     match.$or = [
@@ -440,7 +441,7 @@ const nextSequence = async (financialYear: string): Promise<number> => {
       const counter = await InvoiceCounterModel.findByIdAndUpdate(
         financialYear,
         { $inc: { sequence: 1 } },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       );
       if (counter) return counter.sequence;
     } catch (error) {
@@ -465,7 +466,7 @@ export const InvoiceService = {
     remainingEligible: number;
   }> {
     const safeLimit = Math.min(10, Math.max(1, Math.trunc(limit)));
-    const eligibleMatch: FilterQuery<OrderSnapshot> = {
+    const eligibleMatch: BuiltFilter = {
       archivedAt: { $exists: false },
       orderStatus: {
         $in: [
@@ -898,7 +899,7 @@ export const InvoiceService = {
     return InvoiceSettingsModel.findByIdAndUpdate(
       "global",
       { $set: { ...value, ...invoiceBusinessIdentity } },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     ).lean();
   },
 };

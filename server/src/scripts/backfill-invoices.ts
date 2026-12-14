@@ -1,4 +1,5 @@
 // Governed by .rules v1.0
+import type { BuiltFilter } from '../utils/query-filter.js';
 import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { InvoiceModel } from '../models/invoice.model.js';
@@ -13,7 +14,7 @@ if (execute && !confirmed) throw new Error('Refusing historical invoice creation
 
 await mongoose.connect(env.MONGODB_URI, { autoIndex: false, maxPoolSize: 2, serverSelectionTimeoutMS: 10_000 });
 try {
-  const eligible = {
+  const eligible: BuiltFilter = {
     archivedAt: { $exists: false },
     orderStatus: { $in: ['placed', 'confirmed', 'processing', 'shipped', 'delivered', 'returned'] }
   };

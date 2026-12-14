@@ -13,9 +13,9 @@ const migrateIdentity = async (): Promise<void> => {
   let preferences = 0;
   let addresses = 0;
   for (const user of users) {
-    const provider = await AuthProviderModel.findOneAndUpdate({ provider: 'email', providerEmail: user.email }, { user: user._id, provider: 'email', providerEmail: user.email, isVerified: user.isVerified, linkedAt: user.createdAt }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    const provider = await AuthProviderModel.findOneAndUpdate({ provider: 'email', providerEmail: user.email }, { user: user._id, provider: 'email', providerEmail: user.email, isVerified: user.isVerified, linkedAt: user.createdAt }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
     if (provider) providers += 1;
-    const preference = await UserPreferenceModel.findOneAndUpdate({ user: user._id }, { user: user._id }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    const preference = await UserPreferenceModel.findOneAndUpdate({ user: user._id }, { user: user._id }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
     if (preference) preferences += 1;
     const existingAddresses = await AddressModel.countDocuments({ user: user._id });
     if (existingAddresses === 0 && user.addresses.length > 0) {

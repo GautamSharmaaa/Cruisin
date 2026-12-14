@@ -150,7 +150,7 @@ const sanitizePublicSection = (section: Record<string, unknown>): Record<string,
   return safeSection;
 };
 
-const loadPublishedSections = async (pageId: unknown, at: Date): Promise<Record<string, unknown>[]> => {
+const loadPublishedSections = async (pageId: Types.ObjectId | string, at: Date): Promise<Record<string, unknown>[]> => {
   return CMSSectionModel.find({ pageId, status: 'published', active: true, ...scheduleQuery(at) }).sort(sectionSort).populate({ path: 'products', match: publicCmsProductQuery, select: publicCmsProductProjection }).populate('categories').lean();
 };
 
@@ -165,7 +165,7 @@ export const CmsService = {
     return CMSPageModel.findOneAndUpdate(
       { slug: 'home' },
       { $setOnInsert: { slug: 'home', title: 'Homepage', status: 'draft', previewToken: randomUUID(), seoTitle: 'Cruisin', seoDescription: 'Luxury streetwear campaign homepage.' } },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     ).lean();
   },
 
@@ -196,14 +196,14 @@ export const CmsService = {
   async createSection(pageId: string, input: CmsSectionInput): Promise<unknown> {
     if(input.type==='orbit_cards'&&!readOrbitContent((input.content??{}) as Record<string,unknown>))throw new ApiError(400,'Orbit cards require 3–12 valid images, labels and destinations, and a cycle between 16 and 120 seconds.');
     const count = await CMSSectionModel.countDocuments({ pageId, status: { $ne: 'archived' } });
-    return CMSSectionModel.create({ ...input, pageId, sortOrder: input.sortOrder ?? count, pageTarget: input.pageTarget ?? 'home' });
+    return CMSSectionModel.create({ ...input, pageId, sortOrder: (input.sortOrder as number | undefined) ?? count, pageTarget: (input.pageTarget as string | undefined) ?? 'home' });
   },
 
   async updateSection(id: string, input: CmsSectionInput): Promise<unknown> {
     const current=await CMSSectionModel.findById(id).lean();
     if(!current)throw new ApiError(404,'CMS section not found');
     if((input.type??current.type)==='orbit_cards'&&!readOrbitContent((input.content??current.content??{}) as Record<string,unknown>))throw new ApiError(400,'Invalid orbit card configuration');
-    const section = await CMSSectionModel.findByIdAndUpdate(id, input, { new: true, runValidators: true }).lean();
+    const section = await CMSSectionModel.findByIdAndUpdate(id, input, { returnDocument: 'after', runValidators: true }).lean();
     if (!section) throw new ApiError(404, 'CMS section not found');
     return section;
   },

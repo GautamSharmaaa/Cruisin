@@ -1,3 +1,4 @@
+import type { BuiltFilter } from '../utils/query-filter.js';
 import { applyUnitDisposition } from "./physical-units.service.js";
 import { ProductModel } from "../models/product.model.js";
 import { OrderModel } from "../models/order.model.js";
@@ -90,7 +91,7 @@ export const ApprovalService = {
         ? ["order_exception"]
         : []),
     ];
-    const filter = {
+    const filter: BuiltFilter = {
       ...(ctx.actor.kind === "employee"
         ? { $or: [{ requester: ctx.actor.id }, { kind: { $in: kinds } }] }
         : {}),
@@ -174,7 +175,7 @@ export const ApprovalService = {
             },
             $inc: { version: 1 },
           },
-          { new: true, session },
+          { returnDocument: 'after', session },
         );
         if (!sop) throw new ApiError(409, "SOP review version changed");
         if (publication) {
@@ -231,7 +232,7 @@ export const ApprovalService = {
               },
             },
           },
-          { new: true, session },
+          { returnDocument: 'after', session },
         );
         if (!u) throw new ApiError(409, "QC state changed");
         await audit(
@@ -267,7 +268,7 @@ export const ApprovalService = {
               },
             },
           },
-          { new: true, session },
+          { returnDocument: 'after', session },
         );
         if (!task)
           throw new ApiError(
@@ -318,7 +319,7 @@ export const ApprovalService = {
             .object({ note: z.string().min(3).max(2000) })
             .parse(request.proposed);
           const result = await OrderModel.updateOne(
-            { _id: request.entity, ...old },
+            { _id: request.entity, ...(old as BuiltFilter) },
             {
               $push: {
                 timeline: {
@@ -345,7 +346,7 @@ export const ApprovalService = {
           },
           $inc: { version: 1 },
         },
-        { new: true, session },
+        { returnDocument: 'after', session },
       );
       if (!reviewed) throw new ApiError(409, "Approval changed");
       await audit(

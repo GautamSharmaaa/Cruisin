@@ -122,7 +122,7 @@ describe('LogisticsJobService durable outbox', () => {
         $set: expect.objectContaining({ status: 'running', leaseId: expect.any(String), leaseExpiresAt: expect.any(Date) }),
         $inc: { attempts: 1 }
       }),
-      expect.objectContaining({ new: true })
+      expect.objectContaining({ returnDocument: 'after' })
     );
     expect(logisticsService.createProviderOrderForOrder).toHaveBeenCalledOnce();
     expect(logisticsService.createProviderOrderForOrder).toHaveBeenCalledWith('order-1');

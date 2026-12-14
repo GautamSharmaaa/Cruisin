@@ -98,7 +98,7 @@ const ensureCart = async (owner: Record<string, string>) => {
   return await CartModel.findOneAndUpdate(
     owner,
     { $setOnInsert: { ...owner, items: [], expiresAt: cartExpiry(), version: 0 } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 };
 
@@ -140,7 +140,7 @@ const mutateItems = async (
       $unset: { couponCode: 1 },
       $inc: { version: 1 }
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!updated) return throwStaleCart(owner);
   return cartView(updated, products);
@@ -259,7 +259,7 @@ export const CartService = {
       const cleared = await CartModel.findOneAndUpdate(
         { _id: cart._id, ...versionMatch(current) },
         { $set: { ...clearCoupon, items: bagItems, expiresAt: cartExpiry() }, $unset: { couponCode: 1 }, $inc: { version: 1 } },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (!cleared) return throwStaleCart(owner);
       return { atCheckout: true, coupon: normalizedCode, discount: 0, freeShipping: false, version: cleared.version, cart: cartView(cleared, products) };
@@ -285,7 +285,7 @@ export const CartService = {
         },
         $inc: { version: 1 }
       },
-      { new: true }
+      { returnDocument: 'after' }
     ));
     if (!updated) return throwStaleCart(owner);
     const authoritativeCart = cartView(updated, products);
@@ -314,7 +314,7 @@ export const CartService = {
         $unset: { couponCode: 1 },
         $inc: { version: 1 }
       },
-      { new: true }
+      { returnDocument: 'after' }
     ));
     if (!updated) return throwStaleCart(owner);
     return updated.populate(publicProducts);

@@ -623,7 +623,7 @@ describe('OrderService authenticated checkout', () => {
     expect(orderModel.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ _id: String(orderId), stockReserved: true, amountPaid: 0 }),
       expect.objectContaining({ $set: expect.objectContaining({ paymentStatus: 'failed', stockReserved: false, 'paymentAttempts.$[attempt].status': 'failed' }) }),
-      expect.objectContaining({ new: true, arrayFilters: [{ 'attempt.providerOrderId': 'order_failed_browser', 'attempt.status': 'created' }] })
+      expect.objectContaining({ returnDocument: 'after', arrayFilters: [{ 'attempt.providerOrderId': 'order_failed_browser', 'attempt.status': 'created' }] })
     );
   });
 
@@ -663,7 +663,7 @@ describe('OrderService authenticated checkout', () => {
         $set: expect.objectContaining({ paymentStatus: 'cancelled', orderStatus: 'cancelled', fulfillmentStatus: 'cancelled', amountDue: 0, 'paymentAttempts.$[attempt].status': 'cancelled' }),
         $push: { timeline: expect.objectContaining({ status: 'payment_cancelled' }) }
       }),
-      expect.objectContaining({ new: true, arrayFilters: [{ 'attempt.providerOrderId': 'order_cancelled_browser', 'attempt.status': 'created' }] })
+      expect.objectContaining({ returnDocument: 'after', arrayFilters: [{ 'attempt.providerOrderId': 'order_cancelled_browser', 'attempt.status': 'created' }] })
     );
   });
 

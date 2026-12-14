@@ -124,7 +124,7 @@ export const PromotionExperienceService = {
     await SiteSettingsModel.findOneAndUpdate(
       { singletonKey: 'global' },
       { $set: { promotionExperience: { ...input, promotionId, startsAt: input.startsAt ?? null, endsAt: input.endsAt ?? null, updatedBy: updatedBy ? new Types.ObjectId(updatedBy) : null } }, $setOnInsert: { singletonKey: 'global' } },
-      { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', runValidators: true, setDefaultsOnInsert: true }
     );
     return this.admin(now);
   },

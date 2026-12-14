@@ -29,7 +29,7 @@ export async function saveAdminAlertSettings(recipients: string[]) {
       enabledSince: { $cond: [resetCursor, '$$NOW', '$enabledSince'] },
       cursors: { $cond: [resetCursor, {}, '$cursors'] },
     },
-  }], { upsert: true });
+  }], { upsert: true, updatePipeline: true });
   return getAdminAlertSettings();
 }
 
@@ -109,7 +109,7 @@ export async function processAdminAlerts(): Promise<void> {
     const delivery = await AdminAlertDeliveryModel.findOneAndUpdate(
       { status: 'queued', nextAttempt: { $lte: new Date() } },
       { $set: { status: 'sending' }, $inc: { attempts: 1 } },
-      { new: true, sort: { nextAttempt: 1 } },
+      { returnDocument: 'after', sort: { nextAttempt: 1 } },
     );
     if (!delivery) return;
     const active = await AdminAlertPreferencesModel.exists({ _id: settingsId, recipients: delivery.recipient });

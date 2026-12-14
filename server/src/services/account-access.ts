@@ -1,4 +1,5 @@
 // Governed by .rules v1.0
+import type { Types } from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { redis } from '../config/redis.js';
 import { AuthProviderModel } from '../models/auth-provider.model.js';
@@ -53,7 +54,7 @@ export const signedOutSince = async (userId: string, issuedAt: number | undefine
 export const releaseDeletedIdentity = async (account: Account): Promise<void> => {
   await Promise.all([
     UserModel.updateOne({ _id: account._id }, { $unset: { phone: 1, whatsappNumber: 1, phoneVerifiedAt: 1, whatsappVerifiedAt: 1 } }),
-    AuthProviderModel.deleteMany({ user: account._id })
+    AuthProviderModel.deleteMany({ user: account._id as Types.ObjectId })
   ]);
 };
 

@@ -41,11 +41,11 @@ export const CatalogueHistoryService = {
     return CatalogueExportModel.find().sort({ createdAt: -1 }).select('-fileData').lean();
   },
   async settings(): Promise<Record<string, unknown>> {
-    const settings = await CatalogueSettingsModel.findOneAndUpdate({ singletonKey: 'catalogue-settings' }, { $setOnInsert: { singletonKey: 'catalogue-settings' } }, { upsert: true, new: true }).lean();
+    const settings = await CatalogueSettingsModel.findOneAndUpdate({ singletonKey: 'catalogue-settings' }, { $setOnInsert: { singletonKey: 'catalogue-settings' } }, { upsert: true, returnDocument: 'after' }).lean();
     return settings ?? {};
   },
   async updateSettings(patch: Record<string, unknown>): Promise<unknown> {
-    return CatalogueSettingsModel.findOneAndUpdate({ singletonKey: 'catalogue-settings' }, { $set: patch, $setOnInsert: { singletonKey: 'catalogue-settings' } }, { upsert: true, new: true });
+    return CatalogueSettingsModel.findOneAndUpdate({ singletonKey: 'catalogue-settings' }, { $set: patch, $setOnInsert: { singletonKey: 'catalogue-settings' } }, { upsert: true, returnDocument: 'after' });
   },
   async markStale(): Promise<void> {
     await CatalogueSettingsModel.findOneAndUpdate({ singletonKey: 'catalogue-settings' }, { $set: { isCatalogueStale: true }, $setOnInsert: { singletonKey: 'catalogue-settings' } }, { upsert: true });

@@ -44,7 +44,7 @@ const view = (wallet: WalletDocument & { _id: unknown }) => ({
 const ensure = (customer: Types.ObjectId) => WalletModel.findOneAndUpdate(
   { customer },
   { $setOnInsert: { customer, currency: 'INR', status: 'active', availableBalancePaise: 0, totalCreditedPaise: 0, totalDebitedPaise: 0, entries: [] } },
-  { upsert: true, new: true, setDefaultsOnInsert: true }
+  { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
 );
 const existingOperation = (wallet: WalletDocument, operationId: string) => wallet.entries.find((entry) => entry.operationId === operationId);
 
@@ -66,7 +66,7 @@ export const WalletService = {
         $inc: { availableBalancePaise: amountPaise, totalCreditedPaise: amountPaise },
         $push: { entries: { operationId: input.operationId, direction: 'credit', amountPaise, sourceType: input.sourceType, sourceReference: input.sourceReference, description: input.description, ...(input.createdBy ? { createdBy: objectId(input.createdBy) } : {}), createdAt } }
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (wallet) {
       const entry = existingOperation(wallet, input.operationId);
@@ -92,7 +92,7 @@ export const WalletService = {
         $inc: { availableBalancePaise: -amountPaise, totalDebitedPaise: amountPaise },
         $push: { entries: { operationId: input.operationId, direction: 'debit', amountPaise, sourceType: input.sourceType, sourceReference: input.sourceReference, description: input.description, ...(input.createdBy ? { createdBy: objectId(input.createdBy) } : {}), createdAt } }
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (wallet) {
       const entry = existingOperation(wallet, input.operationId);

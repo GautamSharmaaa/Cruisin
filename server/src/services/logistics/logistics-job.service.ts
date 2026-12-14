@@ -1,4 +1,5 @@
 // Governed by .rules v1.0
+import type { BuiltFilter } from '../../utils/query-filter.js';
 import crypto from 'node:crypto';
 import type { ClientSession } from 'mongoose';
 import { env } from '../../config/env.js';
@@ -108,7 +109,7 @@ export const LogisticsJobService = {
           $set: { status: 'running', leaseId: claimId, leaseExpiresAt: new Date(Date.now() + 60_000) },
           $inc: { attempts: 1 }
         },
-        { sort: { runAt: 1, createdAt: 1 }, new: true }
+        { sort: { runAt: 1, createdAt: 1 }, returnDocument: 'after' }
       );
     } finally {
       await redis.del('logistics:worker:claim').catch(() => undefined);
@@ -143,7 +144,7 @@ export const LogisticsJobService = {
   },
 
   async list(input: { page: number; limit: number; status?: string }): Promise<unknown> {
-    const filter = input.status ? { status: input.status } : {};
+    const filter: BuiltFilter = input.status ? { status: input.status } : {};
     const [items, total] = await Promise.all([
       LogisticsJobModel.find(filter).sort({ createdAt: -1 }).skip((input.page - 1) * input.limit).limit(input.limit).lean(),
       LogisticsJobModel.countDocuments(filter)

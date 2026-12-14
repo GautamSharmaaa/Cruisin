@@ -23,24 +23,24 @@ const seed = async (): Promise<void> => {
   const admin = await UserModel.findOneAndUpdate(
     { email: 'admin@cruisin.local' },
     { name: 'Cruisin Admin', email: 'admin@cruisin.local', passwordHash, role: 'superadmin', isVerified: true, isActive: true },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 
   const categories = await Promise.all([
     CategoryModel.findOneAndUpdate(
       { slug: 'outerwear' },
       { name: 'Outerwear', slug: 'outerwear', image: imageBase + '/photo-1496747611176-843222e1e57c?auto=format&fit=crop&w=1200&q=85', sortOrder: 0, breadcrumb: [{ name: 'Outerwear', slug: 'outerwear' }], isActive: true, isVisible: true, isPublished: true, showInMenu: true, showInFilters: true },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     ),
     CategoryModel.findOneAndUpdate(
       { slug: 'tops' },
       { name: 'Tops', slug: 'tops', image: imageBase + '/photo-1529139574466-a303027c1d8b?auto=format&fit=crop&w=1200&q=85', sortOrder: 1, breadcrumb: [{ name: 'Tops', slug: 'tops' }], isActive: true, isVisible: true, isPublished: true, showInMenu: true, showInFilters: true },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     ),
     CategoryModel.findOneAndUpdate(
       { slug: 'bottoms' },
       { name: 'Bottoms', slug: 'bottoms', image: imageBase + '/photo-1539109136881-3be0616acf4b?auto=format&fit=crop&w=1200&q=85', sortOrder: 2, breadcrumb: [{ name: 'Bottoms', slug: 'bottoms' }], isActive: true, isVisible: true, isPublished: true, showInMenu: true, showInFilters: true },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     )
   ]);
 
@@ -441,7 +441,7 @@ const seed = async (): Promise<void> => {
         ratings: product.ratings,
         seo: { metaTitle: product.title, metaDesc: product.description, ogImage: product.image }
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
     );
   }));
 
@@ -456,7 +456,7 @@ const seed = async (): Promise<void> => {
       },
       $setOnInsert: { previewToken: randomUUID() }
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
   await CMSSectionModel.deleteMany({ pageId: homePage._id });
   const homepageSections = await CMSSectionModel.insertMany([
@@ -518,24 +518,24 @@ const seed = async (): Promise<void> => {
   await CouponModel.findOneAndUpdate(
     { code: 'PRIVATE10' },
     { code: 'PRIVATE10', type: 'percentage', value: 10, minOrderValue: 10000, maxDiscount: 5000, usageLimit: 500, userUsageLimit: 1, applicableProducts: [], applicableCategories: [], isActive: true, validFrom: new Date('2026-01-01'), validUntil: new Date('2027-01-01') },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
   await CouponModel.findOneAndUpdate(
     { code: 'CMSHOME10' },
     { code: 'CMSHOME10', type: 'percentage', value: 10, minOrderValue: 0, maxDiscount: 5000, usageLimit: 500, userUsageLimit: 10, applicableProducts: [], applicableCategories: [], isActive: true, validFrom: new Date('2026-01-01'), validUntil: new Date('2027-01-01') },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 
   await BannerModel.findOneAndUpdate(
     { position: 'home-hero' },
     { title: 'Wear Less. Mean More.', subtitle: 'Drop 04 / Black Transit', cta: { text: 'Enter The Drop', link: '/shop' }, image: imageBase + '/photo-1503342217505-b0a15ec3261c?auto=format&fit=crop&w=1800&q=85', mobileImage: imageBase + '/photo-1503342217505-b0a15ec3261c?auto=format&fit=crop&w=900&q=85', position: 'home-hero', isActive: true, startDate: new Date('2026-01-01'), endDate: new Date('2027-01-01'), sortOrder: 0 },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 
   await ReviewModel.findOneAndUpdate(
     { product: products[0]._id, user: admin._id },
     { product: products[0]._id, user: admin._id, rating: 5, title: 'Insane fabric', body: 'Dense, quiet, and tailored in the right places.', isVerifiedPurchase: true, status: 'approved' },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
   );
 
   await MerchandisingService.ensureDefaults();

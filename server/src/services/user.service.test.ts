@@ -46,7 +46,7 @@ describe('UserService admin updates', () => {
     userModel.findByIdAndUpdate.mockResolvedValue(updated);
 
     await expect(UserService.update('user-1', { role: 'admin', isActive: true }, 'superadmin')).resolves.toBe(updated);
-    expect(userModel.findByIdAndUpdate).toHaveBeenCalledWith('user-1', { role: 'admin', isActive: true }, { new: true, runValidators: true });
+    expect(userModel.findByIdAndUpdate).toHaveBeenCalledWith('user-1', { role: 'admin', isActive: true }, { returnDocument: 'after', runValidators: true });
     expect(endAllSessions).toHaveBeenCalledWith('user-1');
   });
 

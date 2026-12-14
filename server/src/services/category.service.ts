@@ -71,7 +71,7 @@ export const CategoryService = {
     }
     const needsPathUpdate = input.slug !== undefined || input.name !== undefined || input.parent !== undefined;
     const normalized = needsPathUpdate ? await buildCategoryPath(input, existing) : {};
-    const category = await CategoryModel.findByIdAndUpdate(id, { ...input, ...normalized }, { new: true, runValidators: true });
+    const category = await CategoryModel.findByIdAndUpdate(id, { ...input, ...normalized }, { returnDocument: 'after', runValidators: true });
     if (!category) {
       throw new ApiError(404, 'Category not found');
     }

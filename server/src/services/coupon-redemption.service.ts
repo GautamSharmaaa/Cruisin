@@ -34,7 +34,7 @@ const historicalUses = async (customerId: string, couponCode: string, session?: 
 
 export const couponUsesForCustomer = async (customerId: string, coupon: CouponForRedemption, session?: ClientSession): Promise<number> => {
   // One after the other: a transaction does not run operations in parallel.
-  const counterQuery = CouponUsageCounterModel.findOne({ customer: customerId, coupon: coupon._id }).select('usedCount');
+  const counterQuery = CouponUsageCounterModel.findOne({ customer: customerId, coupon: coupon._id as Types.ObjectId }).select('usedCount');
   if (session) counterQuery.session(session);
   const counter = await counterQuery.lean();
   const legacyUses = await historicalUses(customerId, coupon.code, session);
@@ -88,7 +88,7 @@ export const reserveCouponRedemption = async (input: {
   const counter = await CouponUsageCounterModel.findOneAndUpdate(
     { customer, coupon: couponId, usedCount: { $lt: limit } },
     { $inc: { usedCount: 1, nextSequence: 1 } },
-    { new: true, ...options(input.session) }
+    { returnDocument: 'after', ...options(input.session) }
   );
   if (!counter) throw new ApiError(409, 'This coupon has already been used on this account');
   const now = new Date();
@@ -125,7 +125,7 @@ export const releaseCouponRedemption = async (orderId: string, session?: ClientS
   const redemption = await CouponRedemptionModel.findOneAndUpdate(
     { order: orderId, status: { $in: ['reserved', 'confirmed'] } },
     { $set: { status: 'released', releasedAt: new Date() }, $unset: { expiresAt: 1 } },
-    { new: true, ...options(session) }
+    { returnDocument: 'after', ...options(session) }
   );
   if (!redemption) return false;
   await Promise.all([

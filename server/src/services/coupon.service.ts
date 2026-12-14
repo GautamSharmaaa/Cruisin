@@ -15,7 +15,7 @@ export const CouponService = {
 
   async update(id: string, input: CouponInput): Promise<unknown> {
     const payload = input.code ? { ...input, code: String(input.code).toUpperCase() } : input;
-    const coupon = await CouponModel.findByIdAndUpdate(id, payload, { new: true, runValidators: true });
+    const coupon = await CouponModel.findByIdAndUpdate(id, payload, { returnDocument: 'after', runValidators: true });
     if (!coupon) {
       throw new ApiError(404, 'Coupon not found');
     }

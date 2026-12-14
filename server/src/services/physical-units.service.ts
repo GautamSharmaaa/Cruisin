@@ -1,3 +1,4 @@
+import type { BuiltFilter } from '../utils/query-filter.js';
 import { ApprovalRequestModel } from "../models/approval-request.model.js";
 import { EmployeeModel } from "../models/employee.model.js";
 import { randomUUID } from "node:crypto";
@@ -127,7 +128,7 @@ const movement = async (
       },
     },
     { $inc: { "variants.$.stock": delta, "variants.$.stockRevision": 1 } },
-    { new: true, session },
+    { returnDocument: 'after', session },
   );
   const variant = p?.variants.id(u.variant);
   if (!variant) throw new ApiError(409, "Tracked stock changed");
@@ -238,7 +239,7 @@ export const transitionOrderUnits = async (
   shipment?: string,
   awb?: string,
 ): Promise<void> => {
-  const units = await PhysicalUnitModel.find({ order, state: from }).session(
+  const units = await PhysicalUnitModel.find({ order, state: from } as BuiltFilter).session(
     session ?? null,
   );
   if (!units.length)
@@ -312,7 +313,7 @@ export const reservePhysicalUnits = async (
           variant: item.variant,
           state: "PACKED_AVAILABLE",
           order: { $exists: false },
-        },
+        } as BuiltFilter,
         {
           $set: { state: "RESERVED", order },
           $inc: { version: 1 },
@@ -327,7 +328,7 @@ export const reservePhysicalUnits = async (
             },
           },
         },
-        { new: true, session, sort: { createdAt: 1 } },
+        { returnDocument: 'after', session, sort: { createdAt: 1 } },
       );
       if (!unit)
         throw new ApiError(409, "Packed physical inventory unavailable");
@@ -369,7 +370,7 @@ export const releasePhysicalUnits = async (
 export const PhysicalUnitsService = {
   async list(ctx: OperationsContext, page: OperationPage & { variant?: string }) {
     permit(ctx, "inventory.view");
-    const filter = {
+    const filter: BuiltFilter = {
       ...(page.variant ? { variant: page.variant } : {}),
       ...(page.status ? { state: page.status } : {}),
       ...(page.q

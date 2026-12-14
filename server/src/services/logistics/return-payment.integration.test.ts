@@ -46,7 +46,8 @@ beforeAll(async () => {
   productId = String(product._id);
   firstVariantId = String(product.variants[0]?._id);
   secondVariantId = String(product.variants[1]?._id);
-  const baseOrder = { user: customerId, shippingAddress: address, billingAddress: address, paymentMethod: 'razorpay', paymentMode: 'online', paymentProvider: 'razorpay', paymentStatus: 'paid', razorpayPaymentId: 'pay_original_return_order', fulfillmentStatus: 'fulfilled', subtotal: 2_700, tax: 0, shipping: 0, discount: 0, codFee: 0, total: 2_700, amountPaid: 2_700, amountDue: 0, stockReserved: true, items: [
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const baseOrder: any = { user: customerId, shippingAddress: address, billingAddress: address, paymentMethod: 'razorpay', paymentMode: 'online', paymentProvider: 'razorpay', paymentStatus: 'paid', razorpayPaymentId: 'pay_original_return_order', fulfillmentStatus: 'fulfilled', subtotal: 2_700, tax: 0, shipping: 0, discount: 0, codFee: 0, total: 2_700, amountPaid: 2_700, amountDue: 0, stockReserved: true, items: [
     { product: product._id, variant: product.variants[0]?._id, title: product.title, sku: `${marker}-M`, size: 'M', color: 'Black', quantity: 2, price: 900, image: 'https://example.invalid/m.jpg' },
     { product: product._id, variant: product.variants[1]?._id, title: product.title, sku: `${marker}-L`, size: 'L', color: 'Black', quantity: 1, price: 900, image: 'https://example.invalid/l.jpg' }
   ] };
@@ -58,9 +59,9 @@ beforeAll(async () => {
   undeliveredOrderId = String(undelivered._id);
   codOrderId = String(cod._id);
   externalRefundOrderId = String(externalRefund._id);
-  await ShipmentModel.create({ order: delivered._id, shipmentType: 'forward', sourceOrderId: delivered.orderNumber, pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}` });
-  await ShipmentModel.create({ order: cod._id, shipmentType: 'forward', sourceOrderId: cod.orderNumber, pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}:cod` });
-  await ShipmentModel.create({ order: externalRefund._id, shipmentType: 'forward', sourceOrderId: externalRefund.orderNumber, pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}:external-refund` });
+  await ShipmentModel.create({ order: delivered._id, shipmentType: 'forward', sourceOrderId: String(delivered.orderNumber), pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}` });
+  await ShipmentModel.create({ order: cod._id, shipmentType: 'forward', sourceOrderId: String(cod.orderNumber), pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}:cod` });
+  await ShipmentModel.create({ order: externalRefund._id, shipmentType: 'forward', sourceOrderId: String(externalRefund.orderNumber), pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}:external-refund` });
 });
 
 afterAll(async () => {
@@ -211,7 +212,7 @@ describe('prepaid return handling fee', () => {
       subtotal: 900, tax: 0, shipping: 0, discount: 0, codFee: 0, total: 900, amountPaid: 900, amountDue: 0, stockReserved: true,
       items: [{ product: productId, variant: firstVariantId, title: marker, sku: `${marker}-M`, size: 'M', color: 'Black', quantity: 1, price: 900, image: 'https://example.invalid/m.jpg' }]
     });
-    await ShipmentModel.create({ order: order._id, shipmentType: 'forward', sourceOrderId: order.orderNumber, pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}:${label}` });
+    await ShipmentModel.create({ order: order._id, shipmentType: 'forward', sourceOrderId: String(order.orderNumber), pickupLocation: 'Local QA', package: { productWeightKg: 0.5, packagingWeightKg: 0.03, deadWeightKg: 0.53, lengthCm: 30, breadthCm: 25, heightCm: 4 }, shipmentStatus: 'delivered', deliveredDate: new Date(), idempotencyKey: `forward:${marker}:${label}` });
     return String(order._id);
   };
   const returnOf = (order: string, idempotencyKey: string = crypto.randomUUID()) => ReturnExchangeService.createReturn(String(customerId), {

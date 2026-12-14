@@ -36,7 +36,7 @@ const allowed = async (accessToken: string): Promise<boolean> => {
   return !failure;
 };
 
-const otpFor = async (phone: string, code: string, purpose = 'login') => {
+const otpFor = async (phone: string, code: string, purpose: 'login' | 'link_account' | 'verify_phone' | 'reset_password' = 'login') => {
   const request = await OtpModel.create({ phone, channel: 'whatsapp', purpose, otpHash: await bcrypt.hash(code, 4), expiresAt: new Date(Date.now() + 300_000) });
   return String(request._id);
 };

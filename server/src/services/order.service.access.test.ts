@@ -93,7 +93,7 @@ describe('OrderService customer access', () => {
     expect(orderModel.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ _id: 'order-id', user: 'owner-id', orderStatus: 'confirmed', paymentSettlementStartedAt: { $exists: false } }),
       expect.objectContaining({ $set: expect.objectContaining({ orderStatus: 'cancelled', amountDue: 0, stockReserved: false, cancellation: expect.objectContaining({ reasonCode: 'wrong_item' }) }) }),
-      { new: false }
+      { returnDocument: 'before' }
     );
   });
 
