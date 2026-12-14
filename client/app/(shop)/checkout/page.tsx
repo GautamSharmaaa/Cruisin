@@ -34,7 +34,7 @@ import { api } from '@/lib/api';
 import { taxInclusiveCheckoutTotals } from '@/lib/checkout-totals';
 import { combinedCartDiscount, recommendationBundleDiscount } from '@/lib/bundle-discount';
 import { checkoutPaymentSessionIssue } from '@/lib/checkout-payment';
-import { loadFastrr, setFastrrCoupon } from '@/lib/fastrr';
+import { loadFastrr, onFastrrClose, setFastrrCoupon } from '@/lib/fastrr';
 import { isCustomerVisibleProduct } from '@/lib/customer-state';
 import { useMarketingConsentId } from '@/lib/meta-consent';
 import { clearMetaCheckoutAttempt, getOrCreateCheckoutEventId, trackCheckoutPaymentSelected, trackCheckoutStarted } from '@/lib/meta-ecommerce';
@@ -113,6 +113,11 @@ export default function CheckoutPage(): ReactNode {
   // When Fastrr collects the address, every entry (Bag, Buy Now, direct visit) skips Cruisin's address form.
   // Otherwise the form stays, because Fastrr then needs Cruisin's quoted address and delivery charge.
   const directFastrr = fastrrEnabled && fastrrConfig.data?.hosted === true;
+  // Closing checkout must not leave this page waiting on it: go back to the bag, or let the form be sent again.
+  useEffect(() => onFastrrClose(() => {
+    if (directFastrr) router.replace(ROUTES.cart);
+    else setFastrrStatusPath('');
+  }), [directFastrr, router]);
   useEffect(() => {
     // Warm the SDK while auth and the bag finish syncing.
     if (directFastrr) loadFastrr().catch(() => undefined);

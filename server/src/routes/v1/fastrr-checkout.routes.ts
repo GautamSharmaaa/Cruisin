@@ -95,6 +95,18 @@ fastrrCheckoutRouter.get('/:id', requireAuth, validate({ params: idParamSchema }
   res.set('Cache-Control', 'private, no-store').json(new ApiResponse(result, 'Checkout status loaded'));
 }));
 
+fastrrCheckoutRouter.post('/:id/cancel', requireAuth, validate({ params: idParamSchema }), asyncHandler(async (req, res) => {
+  const result = await OrderService.cancelFastrrCheckout({ userId: req.user?.userId ?? '' }, String(req.params.id));
+  res.set('Cache-Control', 'private, no-store').json(new ApiResponse(result, 'Checkout status loaded'));
+}));
+
+fastrrCheckoutRouter.post('/guest/:id/cancel', fastrrGuestClaimLimiter, validate({ params: idParamSchema }), asyncHandler(async (req, res) => {
+  const claim = readGuestClaim(req);
+  if (!claim) throw new ApiError(404, 'Checkout not found');
+  const result = await OrderService.cancelFastrrCheckout({ claim }, String(req.params.id));
+  res.set('Cache-Control', 'private, no-store').json(new ApiResponse(result, 'Checkout status loaded'));
+}));
+
 export const fastrrWebhookRouter = Router();
 fastrrWebhookRouter.post('/orders', asyncHandler(async (req, res) => {
   if (!env.FASTRR_API_KEY || !env.FASTRR_API_SECRET || !env.FASTRR_WEBHOOK_TOKEN) throw new ApiError(404, 'Not found');

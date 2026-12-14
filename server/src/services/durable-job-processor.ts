@@ -32,7 +32,7 @@ export const startDurableJobProcessor = (pollMilliseconds = 1_000): (() => void)
     void import('./order.service.js').then(async ({ OrderService }) => {
       for (let count = 0; !stopped && count < 4 && await OrderService.processFastrrCheckout(); count++) { /* drain due attempts */ }
     }).catch(() => logger.error('Fastrr order reconciliation failed')).finally(() => { fastrrRunning = false; });
-  }, 10_000) : undefined;
+  }, 3_000) : undefined;
   fastrr?.unref();
   let fastrrShipmentsRunning = false;
   const fastrrShipments = env.FASTRR_SHIPMENT_OWNER === 'fastrr' ? setInterval(() => {

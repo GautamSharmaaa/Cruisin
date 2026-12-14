@@ -682,16 +682,17 @@ const resumeHostedFastrrCheckout = (
     ? response : { ...response, token: undefined };
 };
 
-const isExpiredUnpaidFastrrSession = (
-  order: OpenFastrrCheckout,
-  details: FastrrOrderDetails,
-  now: Date
-): boolean => Boolean(order.fastrrSessionExpiresAt && order.fastrrSessionExpiresAt <= now &&
+/** Fastrr reports no order and no payment that went, or may still go, through. */
+const isUnpaidFastrrSession = (details: FastrrOrderDetails): boolean =>
   ['CREATED', 'INITIATED', 'FAILED'].includes(details.status) &&
-  (details.payment_status == null || details.payment_status === 'Failed') && !(details.payments ?? []).length);
+  (details.payment_status == null || details.payment_status === 'Failed') &&
+  (details.payments ?? []).every((payment) => /^failed$/i.test(payment.payment_status));
 
-const releaseActiveReservation = async (orderId: string, outcome: 'failed' | 'cancelled', note: string, providerOrderId?: string): Promise<unknown | null> => withMongoTransaction(async (session) => {
-  const query = OrderModel.findOne({ _id: orderId, stockReserved: true, amountPaid: 0, paymentStatus: { $in: ['pending', 'failed'] }, paymentSettlementStartedAt: { $exists: false } });
+const isExpiredUnpaidFastrrSession = (order: OpenFastrrCheckout, details: FastrrOrderDetails, now: Date): boolean =>
+  Boolean(order.fastrrSessionExpiresAt && order.fastrrSessionExpiresAt <= now) && isUnpaidFastrrSession(details);
+
+const releaseActiveReservation = async (orderId: string, outcome: 'failed' | 'cancelled', note: string, providerOrderId?: string, onlyUnplaced = false): Promise<unknown | null> => withMongoTransaction(async (session) => {
+  const query = OrderModel.findOne({ _id: orderId, stockReserved: true, amountPaid: 0, paymentStatus: { $in: ['pending', 'failed'] }, paymentSettlementStartedAt: { $exists: false }, ...(onlyUnplaced ? { orderStatus: 'pending' } : {}) });
   if (session) query.session(session);
   const order = await query;
   if (!order) {
@@ -720,6 +721,14 @@ const releaseActiveReservation = async (orderId: string, outcome: 'failed' | 'ca
     { new: true, ...(providerOrderId ? { arrayFilters: [{ 'attempt.providerOrderId': providerOrderId, 'attempt.status': 'created' }] } : {}), ...sessionOptions(session) }
   );
 });
+
+/** Ends a checkout Fastrr reports as unpaid. It stays watched: a window left open could still take a payment. */
+const abandonFastrrCheckout = async (orderId: string, note: string): Promise<boolean> => {
+  const result = await releaseActiveReservation(orderId, 'cancelled', note, undefined, true) as { orderStatus?: string } | null;
+  if (result?.orderStatus !== 'cancelled') return false;
+  await OrderModel.updateOne({ _id: orderId, orderStatus: 'cancelled' }, { $set: { fastrrNextSyncAt: new Date(Date.now() + 60_000) }, $unset: { fastrrToken: 1 } });
+  return true;
+};
 
 const cancelOrderWithCompensation = async (input: {
   orderId: string;
@@ -945,24 +954,46 @@ export const OrderService = {
     return await this.openFastrrSession(orderId, providerItems, appliedDiscount, couponCode);
   },
 
-  /** Keeps an open checkout usable, or settles it with Fastrr once its session has expired. */
+  /** Keeps an open checkout usable, or settles it with Fastrr once it has expired or the bag has moved on. */
   async resumeOpenFastrrCheckout(
     pending: OpenFastrrCheckout,
     cart: { _id: unknown; version?: number | null },
     findActive: () => Promise<OpenFastrrCheckout | null>
   ) {
     const fastrrOrderId = pending.fastrrOrderId;
-    const expired = pending.paymentStatus === 'pending' && !pending.fastrrReview &&
-      Boolean(pending.fastrrSessionExpiresAt && pending.fastrrSessionExpiresAt <= new Date());
-    if (!fastrrOrderId || !expired) return resumeHostedFastrrCheckout(pending, cart);
+    const expired = Boolean(pending.fastrrSessionExpiresAt && pending.fastrrSessionExpiresAt <= new Date());
+    // The shopper closed checkout and changed the bag. The old one must not keep them from paying for the new one.
+    const replaced = String(pending.fastrrCartId) !== String(cart._id) || pending.checkoutCartVersion !== (cart.version ?? 0);
+    const unsettled = pending.paymentStatus === 'pending' && !pending.fastrrReview;
+    if (!fastrrOrderId || !unsettled || !(expired || replaced)) return resumeHostedFastrrCheckout(pending, cart);
     const details = await fastrrClient().fetchOrder(fastrrOrderId);
-    if (!isExpiredUnpaidFastrrSession(pending, details, new Date())) {
+    if (!isUnpaidFastrrSession(details)) {
       await this.finalizeFastrr(String(pending._id), details);
       return { orderId: String(pending._id), state: 'pending' as const };
     }
-    const released = await releaseActiveReservation(String(pending._id), 'cancelled', 'Fastrr confirmed no payment after checkout expired');
+    const released = await abandonFastrrCheckout(String(pending._id), expired
+      ? 'Fastrr confirmed no payment after checkout expired'
+      : 'Replaced by a new checkout after the bag changed; Fastrr confirmed no payment');
     if (!released || (await findActive())) return resumeHostedFastrrCheckout(pending, cart);
     return undefined;
+  },
+
+  /**
+   * The shopper gives up on a checkout that has not confirmed. It ends only when Fastrr reports nothing paid;
+   * otherwise the current status is returned and the checkout is left alone.
+   */
+  async cancelFastrrCheckout(owner: { userId: string } | { claim: string }, orderId: string): Promise<{ orderId: string; state: FastrrCheckoutState }> {
+    const order = await OrderModel.findOne({
+      _id: orderId, paymentProvider: 'fastrr',
+      ...('userId' in owner ? { user: owner.userId } : { fastrrGuestClaimHash: claimHash(owner.claim) })
+    }).select(fastrrPrivateFields);
+    if (!order) throw new ApiError(404, 'Checkout not found');
+    if (fastrrStatus(order).state !== 'pending') return fastrrStatus(order);
+    const details = order.fastrrOrderId ? await fastrrClient().fetchOrder(order.fastrrOrderId) : undefined;
+    if (details && !isUnpaidFastrrSession(details)) await this.finalizeFastrr(orderId, details);
+    else await abandonFastrrCheckout(orderId, 'Shopper cancelled the checkout; Fastrr confirmed no payment');
+    const current = await OrderModel.findById(orderId);
+    return fastrrStatus(current ?? order);
   },
 
   /**
@@ -1147,7 +1178,10 @@ export const OrderService = {
       return true;
     }
     if (order.orderStatus === 'cancelled') {
-      await OrderModel.updateOne({ _id: id, orderStatus: 'cancelled' }, { $unset: { fastrrNextSyncAt: 1 } });
+      const stillPayable = order.fastrrSessionExpiresAt && order.fastrrSessionExpiresAt > now;
+      await OrderModel.updateOne({ _id: id, orderStatus: 'cancelled' }, stillPayable
+        ? { $set: { fastrrNextSyncAt: new Date(now.getTime() + 10 * 60_000) } }
+        : { $unset: { fastrrNextSyncAt: 1 } });
       return true;
     }
     await this.finalizeFastrr(id, details);

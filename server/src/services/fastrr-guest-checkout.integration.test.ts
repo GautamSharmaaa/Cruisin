@@ -312,6 +312,83 @@ describe('signed-out Fastrr checkout', () => {
     }
   });
 
+  // An unpaid checkout as Fastrr's order-details API describes one.
+  const unpaid = (fastrrOrderId: string): FastrrOrderDetails => ({ order_id: fastrrOrderId, status: 'INITIATED', payment_status: null, payments: null });
+  const nextSession = () => {
+    const fastrrOrderId = new Types.ObjectId().toString();
+    provider.createSession.mockResolvedValue({ token: 'next-token', expires_at: new Date(Date.now() + 600_000).toISOString(), data: { order_id: fastrrOrderId } });
+    return fastrrOrderId;
+  };
+  const closedCheckoutThenChangedBag = async () => {
+    const { sessionId, fastrrOrderId } = await guestBag();
+    const first = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'one-' + sessionId, expectedCartVersion: 2 });
+    await CartModel.updateOne({ sessionId }, { $inc: { version: 1 } });
+    nextSession();
+    const again = () => OrderService.startFastrrGuest(sessionId, first.claim, { idempotencyKey: 'two-' + sessionId, expectedCartVersion: 3 });
+    return { first, fastrrOrderId, again };
+  };
+
+  it('does not trap a shopper who closed checkout and then changed the bag', async () => {
+    const { first, fastrrOrderId, again } = await closedCheckoutThenChangedBag();
+    provider.fetchOrder.mockResolvedValue(unpaid(fastrrOrderId));
+
+    const second = await again();
+    expect(second).toMatchObject({ state: 'pending', token: 'next-token' });
+    expect(second.orderId).not.toBe(first.orderId);
+    expect(await OrderModel.findById(first.orderId).lean()).toMatchObject({ orderStatus: 'cancelled', stockReserved: false });
+    const held = await OrderModel.findById(second.orderId).lean();
+    expect((await ProductModel.findById(held?.items[0]?.product).lean())?.variants[0]?.stock).toBe(4);
+
+    // The closed window could still take a payment, so the old checkout stays watched until it expires.
+    await OrderModel.updateOne({ _id: first.orderId }, { $set: { fastrrNextSyncAt: new Date(0) } });
+    await OrderService.processFastrrCheckout();
+    expect((await OrderModel.findById(first.orderId).select('+fastrrNextSyncAt').lean())?.fastrrNextSyncAt?.getTime()).toBeGreaterThan(Date.now() + 60_000);
+    provider.fetchOrder.mockResolvedValue({ ...unpaid(fastrrOrderId), status: 'SUCCESS', payment_status: 'Success' });
+    await OrderModel.updateOne({ _id: first.orderId }, { $set: { fastrrNextSyncAt: new Date(0) } });
+    await OrderService.processFastrrCheckout();
+    expect(await OrderModel.findById(first.orderId).lean()).toMatchObject({ fastrrReview: true });
+  });
+
+  it('starts again after a payment that failed, but not while one may still be going through', async () => {
+    const pending = await closedCheckoutThenChangedBag();
+    provider.fetchOrder.mockResolvedValue({ ...unpaid(pending.fastrrOrderId), payment_status: 'Pending', payments: [{ payment_status: 'Pending' }] });
+    const kept = await pending.again();
+    expect(kept).toMatchObject({ orderId: pending.first.orderId, state: 'pending' });
+    expect(kept.token).toBeUndefined();
+    expect(await OrderModel.findById(pending.first.orderId).lean()).toMatchObject({ orderStatus: 'pending', stockReserved: true });
+
+    const failed = await closedCheckoutThenChangedBag();
+    provider.fetchOrder.mockResolvedValue({ ...unpaid(failed.fastrrOrderId), status: 'FAILED', payment_status: 'Failed', payments: [{ payment_status: 'Failed' }] });
+    expect(await failed.again()).toMatchObject({ state: 'pending', token: 'next-token' });
+  });
+
+  it('lets the shopper cancel an unpaid checkout, but not one Fastrr says is paid or in progress', async () => {
+    const open = async () => {
+      const { sessionId, fastrrOrderId } = await guestBag();
+      const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'c-' + sessionId, expectedCartVersion: 2 });
+      return { fastrrOrderId, orderId: started.orderId, claim: started.claim! };
+    };
+    const unpaidOne = await open();
+    provider.fetchOrder.mockResolvedValue(unpaid(unpaidOne.fastrrOrderId));
+    await expect(OrderService.cancelFastrrCheckout({ claim: 'x'.repeat(43) }, unpaidOne.orderId)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(OrderService.cancelFastrrCheckout({ userId: new Types.ObjectId().toString() }, unpaidOne.orderId)).rejects.toMatchObject({ statusCode: 404 });
+    expect(await OrderService.cancelFastrrCheckout({ claim: unpaidOne.claim }, unpaidOne.orderId)).toMatchObject({ state: 'expired' });
+    expect(await OrderModel.findById(unpaidOne.orderId).lean()).toMatchObject({ orderStatus: 'cancelled', stockReserved: false });
+
+    const paying = await open();
+    provider.fetchOrder.mockResolvedValue({ ...unpaid(paying.fastrrOrderId), payment_status: 'Pending', payments: [{ payment_status: 'Pending' }] });
+    expect(await OrderService.cancelFastrrCheckout({ claim: paying.claim }, paying.orderId)).toMatchObject({ state: 'pending' });
+    expect(await OrderModel.findById(paying.orderId).lean()).toMatchObject({ orderStatus: 'pending', stockReserved: true });
+
+    const paid = await open();
+    const phone = '9876500011';
+    phones.push('+91' + phone);
+    const reserved = await OrderModel.findById(paid.orderId).select('+fastrrVariantIds').lean();
+    provider.fetchOrder.mockResolvedValue(codDetails(paid.fastrrOrderId, phone, String(reserved?.fastrrVariantIds?.[0])));
+    expect(await OrderService.cancelFastrrCheckout({ claim: paid.claim }, paid.orderId)).toMatchObject({ state: 'confirmed' });
+    expect(await OrderModel.findById(paid.orderId).lean()).toMatchObject({ orderStatus: 'placed', stockReserved: true });
+  });
+
   it('keeps a checkout that was opened but never completed out of the shopper’s orders', async () => {
     const userId = new Types.ObjectId();
     const { sessionId } = await guestBag();

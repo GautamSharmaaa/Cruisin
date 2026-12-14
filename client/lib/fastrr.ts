@@ -4,7 +4,10 @@ interface FastrrSdk {
   addToCart(event: Event, token: string, options: { fallbackUrl: string }): void;
 }
 declare global {
-  interface Window { HeadlessCheckout?: FastrrSdk }
+  interface Window {
+    HeadlessCheckout?: FastrrSdk;
+    srCustomCheckoutCallBackFn?: (detail?: { event?: string }) => void;
+  }
 }
 
 let loading: Promise<FastrrSdk> | undefined;
@@ -34,6 +37,12 @@ export function loadFastrr(): Promise<FastrrSdk> {
     document.head.append(css, script);
   }).catch((error: unknown) => { loading = undefined; throw error; });
   return loading;
+}
+
+/** Fastrr calls this global when the shopper closes its window. Returns a cleanup. */
+export function onFastrrClose(handler: () => void): () => void {
+  window.srCustomCheckoutCallBackFn = (detail) => { if (detail?.event === 'sr-headless-close') handler(); };
+  return () => { delete window.srCustomCheckoutCallBackFn; };
 }
 
 /** Fastrr applies a dashboard coupon it finds in this cookie. No code removes an earlier one. */

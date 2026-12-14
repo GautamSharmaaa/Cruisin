@@ -82,6 +82,14 @@ export interface FastrrGuestClaimResult extends FastrrCheckoutResult {
   accessToken?: string;
 }
 
+/** A finished attempt keeps its key, so a shopper coming back to the same bag needs a new one. */
+const startAttempt = async (send: () => Promise<FastrrCheckoutResult>): Promise<FastrrCheckoutResult> => {
+  const result = await send();
+  if (result.state !== 'expired') return result;
+  clearCheckoutAttempt();
+  return send();
+};
+
 export const useFastrrCheckoutConfig = (userId: string | undefined, assisted: boolean, ready = true) => useQuery({
   queryKey: ['fastrr', 'checkout', userId ?? 'guest'],
   enabled: ready && !assisted,
@@ -97,11 +105,10 @@ export const useFastrrCheckout = () => useMutation({
     const quoted = 'shippingAddress' in input ? input : undefined;
     const fingerprint = quoted ? 'fastrr:' + checkoutFingerprint(quoted, cart.items, cart.coupon)
       : JSON.stringify(['fastrr-hosted', cart.version, cart.coupon ?? '', cart.items.map(item => [item.variantId, item.quantity]).sort()]);
-    const { data } = await api.post<ApiEnvelope<FastrrCheckoutResult>>(quoted ? '/fastrr/checkout/session' : '/fastrr/checkout/hosted-session', {
+    return startAttempt(async () => (await api.post<ApiEnvelope<FastrrCheckoutResult>>(quoted ? '/fastrr/checkout/session' : '/fastrr/checkout/hosted-session', {
       ...input, idempotencyKey: checkoutAttemptKey(fingerprint), expectedCartVersion: cart.version,
       couponCode: cart.coupon, meta: getMetaAttribution()
-    });
-    return data.data;
+    })).data.data);
   }
 });
 
@@ -110,11 +117,10 @@ export const useFastrrGuestCheckout = () => useMutation({
     await flushCartMutations();
     const cart = useCartStore.getState();
     const fingerprint = JSON.stringify(['fastrr-guest', cart.version, cart.coupon ?? '', cart.items.map(item => [item.variantId, item.quantity]).sort()]);
-    const { data } = await api.post<ApiEnvelope<FastrrCheckoutResult>>('/fastrr/checkout/guest-session', {
+    return startAttempt(async () => (await api.post<ApiEnvelope<FastrrCheckoutResult>>('/fastrr/checkout/guest-session', {
       ...input, idempotencyKey: checkoutAttemptKey(fingerprint), expectedCartVersion: cart.version,
       couponCode: cart.coupon, meta: getMetaAttribution()
-    });
-    return data.data;
+    })).data.data);
   }
 });
 
