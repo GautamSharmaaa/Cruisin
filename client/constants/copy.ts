@@ -31,7 +31,6 @@ export const COPY = {
       open: 'Checkout is open.',
       unavailable: 'Checkout could not open. Please try again.',
       confirmingTitle: 'Confirming your order',
-      packing: ['Packing your bag…', 'Folding it neatly…', 'Adding a little style…', 'Almost there…'],
       confirmingBody: 'This usually takes a few seconds. Keep this page open.',
       redirecting: 'Taking you to your order…',
       autoReturn: 'Not finished? We’ll take you back to your bag in {seconds}s.',
