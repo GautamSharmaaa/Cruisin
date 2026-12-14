@@ -10,6 +10,7 @@ import { ROUTES } from '@/constants/routes';
 import { useAuthSuccess } from '@/hooks/useAuth';
 import { clearCheckoutAttempt, type FastrrCheckoutResult, type FastrrGuestClaimResult } from '@/hooks/useCheckout';
 import { api } from '@/lib/api';
+import { forgetGuestCheckout } from '@/lib/guest-checkout';
 import { clearMetaCheckoutAttempt } from '@/lib/meta-ecommerce';
 import { loadServerCart } from '@/lib/server-cart';
 import { useAuthStore } from '@/store/authStore';
@@ -84,6 +85,11 @@ export function FastrrCheckoutStatus({ orderId }: FastrrCheckoutStatusProps): Re
   useEffect(() => {
     if (waiting && seconds >= giveUpAfterSeconds && notGivenUp) giveUp();
   }, [waiting, seconds, notGivenUp, giveUp]);
+
+  useEffect(() => {
+    // This page has dealt with the order, so nothing elsewhere needs to sign anyone in for it.
+    if (done || expired) forgetGuestCheckout();
+  }, [done, expired]);
 
   useEffect(() => {
     if (state === 'expired' || guestState === 'expired') clearCheckoutAttempt();

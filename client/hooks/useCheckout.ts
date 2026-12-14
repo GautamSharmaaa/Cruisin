@@ -6,6 +6,7 @@ import { isCustomerVisibleProduct } from '@/lib/customer-state';
 import { flushCartMutations } from '@/lib/server-cart';
 import type { ShippingMethod } from '@/lib/shipping';
 import { useCartStore } from '@/store/cartStore';
+import { rememberGuestCheckout } from '@/lib/guest-checkout';
 import type { ApiEnvelope } from '@/types/api.types';
 import type { Address, CheckoutPaymentDto } from '@/types/order.types';
 import type { User } from '@/types/user.types';
@@ -117,10 +118,12 @@ export const useFastrrGuestCheckout = () => useMutation({
     await flushCartMutations();
     const cart = useCartStore.getState();
     const fingerprint = JSON.stringify(['fastrr-guest', cart.version, cart.coupon ?? '', cart.items.map(item => [item.variantId, item.quantity]).sort()]);
-    return startAttempt(async () => (await api.post<ApiEnvelope<FastrrCheckoutResult>>('/fastrr/checkout/guest-session', {
+    const result = await startAttempt(async () => (await api.post<ApiEnvelope<FastrrCheckoutResult>>('/fastrr/checkout/guest-session', {
       ...input, idempotencyKey: checkoutAttemptKey(fingerprint), expectedCartVersion: cart.version,
       couponCode: cart.coupon, meta: getMetaAttribution()
     })).data.data);
+    if (result.token) rememberGuestCheckout(result.orderId);
+    return result;
   }
 });
 

@@ -39,10 +39,13 @@ export function loadFastrr(): Promise<FastrrSdk> {
   return loading;
 }
 
-/** Fastrr calls this global when the shopper closes its window. Returns a cleanup. */
+const closedEvent = 'cruisin:fastrr-closed';
+
+/** Fastrr calls one global when the shopper closes its window; every listener hears it. Returns a cleanup. */
 export function onFastrrClose(handler: () => void): () => void {
-  window.srCustomCheckoutCallBackFn = (detail) => { if (detail?.event === 'sr-headless-close') handler(); };
-  return () => { delete window.srCustomCheckoutCallBackFn; };
+  window.srCustomCheckoutCallBackFn = (detail) => { if (detail?.event === 'sr-headless-close') window.dispatchEvent(new Event(closedEvent)); };
+  window.addEventListener(closedEvent, handler);
+  return () => window.removeEventListener(closedEvent, handler);
 }
 
 /** Fastrr applies a dashboard coupon it finds in this cookie. No code removes an earlier one. */

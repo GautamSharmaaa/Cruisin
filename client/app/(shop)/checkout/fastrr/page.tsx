@@ -5,6 +5,7 @@ interface FastrrPageProps { searchParams: Promise<{ order?: string }> }
 
 export default async function FastrrStatusPage({ searchParams }: FastrrPageProps): Promise<ReactNode> {
   const { order } = await searchParams;
-  const orderId = typeof order === 'string' && /^[a-f0-9]{24}$/.test(order) ? order : undefined;
+  // Fastrr adds its own parameters to this address, sometimes straight after ours.
+  const orderId = typeof order === 'string' ? /^[a-f0-9]{24}(?![a-f0-9])/.exec(order)?.[0] : undefined;
   return <FastrrCheckoutStatus orderId={orderId} />;
 }
