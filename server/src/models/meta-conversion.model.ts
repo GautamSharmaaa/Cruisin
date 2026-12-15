@@ -7,8 +7,16 @@ export interface MetaCustomerSignals {
   client_ip_address?: string;
   fbp?: string;
   fbc?: string;
+  // SHA-256 hashed customer keys, sent only with an active consent record.
   em?: string[];
   ph?: string[];
+  fn?: string[];
+  ln?: string[];
+  ct?: string[];
+  st?: string[];
+  zp?: string[];
+  country?: string[];
+  external_id?: string[];
 }
 
 export interface MetaGraphEvent {

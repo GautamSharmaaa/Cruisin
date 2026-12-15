@@ -11,6 +11,7 @@ import { UserModel } from '../models/user.model.js';
 import { logger } from '../utils/logger.js';
 import type { MetaConsentInput, MetaEventInput } from '../validators/meta.validator.js';
 import { canQueueMeta, isMetaConsentActive, metaConsentRef } from './meta-attribution.js';
+import { metaBrowserExternalId, metaCustomerKeys, type MetaCustomerKeys } from './meta-customer-data.js';
 
 const day = 24 * 60 * 60 * 1000;
 const keepReceipt = 8 * day;
@@ -80,10 +81,40 @@ async function enqueue(pixelId: string, consentRef: string, event: MetaGraphEven
   }
 }
 
-export async function enqueueMetaBrowserEvent(input: MetaEventInput, signals: MetaCustomerSignals): Promise<boolean> {
+const accountKeysFields = 'name email emailVerifiedAt phone phoneVerifiedAt role status isAnalyticsTestData addresses';
+type AccountForKeys = {
+  _id: unknown; name?: string | null; email?: string | null; emailVerifiedAt?: Date | null; phone?: string | null;
+  phoneVerifiedAt?: Date | null; role?: string | null; status?: string | null; isAnalyticsTestData?: boolean | null;
+  addresses?: Array<{ city?: string | null; state?: string | null; postalCode?: string | null; country?: string | null; isDefault?: boolean | null }> | null;
+};
+const usableAccount = (user?: AccountForKeys | null): user is AccountForKeys =>
+  Boolean(user && user.role === 'customer' && user.status === 'active' && !user.isAnalyticsTestData);
+
+/** Checkout events carry hashed customer keys; other browser events keep only the browser's own signals. */
+const keyedBrowserEvents = new Set<MetaEventInput['name']>(['InitiateCheckout', 'AddPaymentInfo']);
+
+async function checkoutShopperKeys(consentRef: string, shopperId?: string): Promise<MetaCustomerKeys> {
+  const user = shopperId ? await UserModel.findById(shopperId).select(accountKeysFields).lean<AccountForKeys>().catch(() => null) : null;
+  const account = usableAccount(user) ? user : undefined;
+  const saved = account?.addresses?.find(address => address.isDefault) ?? account?.addresses?.[0];
+  return metaCustomerKeys({
+    emails: [account?.emailVerifiedAt ? account.email : undefined],
+    phones: [account?.phoneVerifiedAt ? account.phone : undefined],
+    names: [account?.name],
+    city: saved?.city, state: saved?.state, postalCode: saved?.postalCode, country: saved?.country,
+    externalIds: [account ? String(account._id) : undefined, metaBrowserExternalId(consentRef)]
+  });
+}
+
+/**
+ * Queues a consented browser event for the server. `shopperId` is the signed-in customer, if any; their hashed
+ * contact details are added to checkout events only, and only once the consent record is confirmed active.
+ */
+export async function enqueueMetaBrowserEvent(input: MetaEventInput, signals: MetaCustomerSignals, shopperId?: string): Promise<boolean> {
   if (!canQueueMeta() || input.pixelId !== env.META_PIXEL_ID) return false;
   const ref = metaConsentRef(input.pixelId, input.consentId);
   if (!await isMetaConsentActive(ref, input.pixelId)) return false;
+  const userData = keyedBrowserEvents.has(input.name) ? { ...signals, ...await checkoutShopperKeys(ref, shopperId) } : signals;
 
   let custom: Record<string, unknown> | undefined;
   if (input.name === 'Search') custom = input.search;
@@ -91,22 +122,9 @@ export async function enqueueMetaBrowserEvent(input: MetaEventInput, signals: Me
     custom = metaContents(input.commerce.contents, input.commerce.value);
     if (input.name === 'AddPaymentInfo' && input.commerce.payment_method) custom.payment_method = input.commerce.payment_method;
   }
-  await enqueue(input.pixelId, ref, webEvent(input.name, input.eventId, input.path, signals, new Date(), custom));
+  await enqueue(input.pixelId, ref, webEvent(input.name, input.eventId, input.path, userData, new Date(), custom));
   return true;
 }
-
-const hashEmail = (email?: string | null): string[] | undefined => {
-  const normalized = email?.trim().toLowerCase();
-  if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized) || /\.(local|invalid|test)$/.test(normalized)) return undefined;
-  return [sha256(normalized)];
-};
-
-const hashPhone = (phone?: string | null): string[] | undefined => {
-  const digits = phone?.replace(/\D/g, '').replace(/^0+/, '') ?? '';
-  if (!digits) return undefined;
-  const international = /^[6-9]\d{9}$/.test(digits) ? '91' + digits : digits;
-  return /^[1-9]\d{10,14}$/.test(international) ? [sha256(international)] : undefined;
-};
 
 export async function collectMetaPurchases(pixelId: string, now = new Date()): Promise<number> {
   const orders = await OrderModel.find({
@@ -114,7 +132,7 @@ export async function collectMetaPurchases(pixelId: string, now = new Date()): P
     'metaPurchase.pixelId': pixelId,
     'metaPurchase.confirmedAt': { $gte: new Date(+now - META_EVENT_LIFETIME_MS) },
     'metaAttribution.expiresAt': { $gt: now }
-  }).select('metaPurchase items.variant items.quantity items.price total user paymentStatus paymentMode orderStatus isTestOrder isAnalyticsTestData +metaAttribution')
+  }).select('metaPurchase items.variant items.quantity items.price total user shippingAddress billingAddress paymentStatus paymentMode orderStatus isTestOrder isAnalyticsTestData +metaAttribution')
     .sort({ 'metaPurchase.confirmedAt': 1 }).limit(15).lean();
 
   let queued = 0;
@@ -123,18 +141,25 @@ export async function collectMetaPurchases(pixelId: string, now = new Date()): P
     if (purchase && attribution && isMetaPurchaseConfirmed(order) && await isMetaConsentActive(attribution.consentRef, pixelId, now)) {
       const contents = order.items.map(item => ({ id: String(item.variant), quantity: item.quantity, item_price: item.price }));
       if (contents.length && order.total >= 0) {
-        const user = order.user && await UserModel.findById(order.user)
-          .select('email emailVerifiedAt phone phoneVerifiedAt status isAnalyticsTestData').lean();
-        const em = user && user.emailVerifiedAt && user.status === 'active' ? hashEmail(user.email) : undefined;
-        const ph = user && user.phoneVerifiedAt && user.status === 'active' ? hashPhone(user.phone) : undefined;
+        const user = order.user ? await UserModel.findById(order.user).select(accountKeysFields).lean<AccountForKeys>() : null;
+        // Accounts made from a Fastrr phone carry a placeholder email, which the normaliser drops.
+        const account = usableAccount(user) ? user : undefined;
         if (!user || user.status !== 'deleted' && !user.isAnalyticsTestData) {
+          const shipping = order.shippingAddress ?? order.billingAddress;
           const signals: MetaCustomerSignals = {
             client_user_agent: attribution.clientUserAgent,
             ...(attribution.clientIp ? { client_ip_address: attribution.clientIp } : {}),
             ...(attribution.fbp ? { fbp: attribution.fbp } : {}),
             ...(attribution.fbc ? { fbc: attribution.fbc } : {}),
-            ...(em ? { em } : {}),
-            ...(ph ? { ph } : {})
+            ...metaCustomerKeys({
+              emails: [account?.emailVerifiedAt ? account.email : undefined],
+              emailHashes: [attribution.emailHash],
+              // The delivery phone on a Fastrr order is the one Fastrr verified with a code.
+              phones: [account?.phoneVerifiedAt ? account.phone : undefined, shipping?.phone],
+              names: [shipping?.fullName, account?.name],
+              city: shipping?.city, state: shipping?.state, postalCode: shipping?.postalCode, country: shipping?.country,
+              externalIds: [order.user ? String(order.user) : undefined, metaBrowserExternalId(attribution.consentRef)]
+            })
           };
           const orderId = String(order._id);
           await enqueue(pixelId, attribution.consentRef, webEvent('Purchase', purchase.eventId, '/checkout/success',

@@ -72,7 +72,9 @@ const metaAttributionSchema = new Schema({
   clientUserAgent: { type: String, required: true },
   clientIp: String,
   fbp: String,
-  fbc: String
+  fbc: String,
+  // SHA-256 of the email Fastrr collected; removed with the rest once the Purchase is queued.
+  emailHash: String
 }, { _id: false });
 
 const metaPurchaseSchema = new Schema({

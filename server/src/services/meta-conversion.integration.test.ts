@@ -5,7 +5,7 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import mongoose, { Types } from 'mongoose';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { env } from '../config/env.js';
 import { MetaConsentModel, MetaConversionModel, type MetaGraphEvent } from '../models/meta-conversion.model.js';
 import { CartModel } from '../models/cart.model.js';
@@ -17,6 +17,7 @@ import { metaRouter } from '../routes/v1/meta.routes.js';
 import { orderRouter } from '../routes/v1/order.routes.js';
 import { errorHandler } from '../middleware/error.middleware.js';
 import { collectMetaPurchases, processMetaConversion, sendMetaGraphEvent } from './meta-conversion.service.js';
+import { captureMetaCheckout } from './meta-attribution.js';
 import { OrderService } from './order.service.js';
 
 const { pixelId, fakeToken } = vi.hoisted(() => ({
@@ -197,13 +198,83 @@ describe('Meta Conversions API integration', () => {
     expect(result.body.data.metaPurchase).toMatchObject({ eventId: purchaseId, pixelId });
     expect(event?.event).toMatchObject({
       event_name: 'Purchase', event_id: purchaseId, event_source_url: origin + '/checkout/success',
-      user_data: { em: [hash(cartEmail)], fbp, fbc }, custom_data: {
+      user_data: {
+        em: [hash(cartEmail)], fbp, fbc, ph: [hash('919000000001')], fn: [hash('synthetic')], ln: [hash('customer')],
+        ct: [hash('delhi')], st: [hash('delhi')], zp: [hash('110001')], country: [hash('in')],
+        external_id: [hash(String(user._id)), hash('browser:' + hash(pixelId + ':' + consentId))]
+      }, custom_data: {
         currency: 'INR', value: result.body.data.total, num_items: 1, order_id: orderId,
         contents: [{ id: String(variant), quantity: 1, item_price: 2500 }]
       }
     });
     expect(JSON.stringify(event?.event)).not.toContain(cartEmail);
     expect(JSON.stringify(event?.event)).not.toContain(address.line1);
+  });
+
+  it('attributes signed-out checkouts but never staff or assisted sessions', async () => {
+    const preference = consent();
+    await browser('/meta/consent').send(preference).expect(200);
+    const attribution = { pixelId, consentId: preference.consentId, fbp, fbc };
+    const req = (user?: Record<string, unknown>) => ({
+      user, ip: '203.0.113.5',
+      get: (name: string) => ({ origin, 'user-agent': 'Guest browser' } as Record<string, string>)[name.toLowerCase()]
+    }) as unknown as Parameters<typeof captureMetaCheckout>[0];
+    await expect(captureMetaCheckout(req(), attribution)).resolves.toMatchObject({
+      pixelId, consentRef: hash(pixelId + ':' + preference.consentId), clientUserAgent: 'Guest browser', clientIp: '203.0.113.5', fbp, fbc
+    });
+    await expect(captureMetaCheckout(req({ userId: 'u', role: 'customer' }), attribution)).resolves.toBeDefined();
+    await expect(captureMetaCheckout(req({ userId: 'u', role: 'admin' }), attribution)).resolves.toBeUndefined();
+    await expect(captureMetaCheckout(req({ userId: 'u', role: 'customer', assisted: { actorId: 's' } }), attribution)).resolves.toBeUndefined();
+    await expect(captureMetaCheckout(req(), { ...attribution, consentId: randomUUID() })).resolves.toBeUndefined();
+  });
+
+  it('adds hashed customer keys to consented checkout events only', async () => {
+    const shopperEmail = email();
+    // Phone numbers are unique, so each run uses its own.
+    const mobile = '9' + String(Math.floor(Math.random() * 1e9)).padStart(9, '0');
+    const user = await UserModel.create({ name: 'Asha Rao', email: shopperEmail, passwordHash: 'mock', emailVerifiedAt: new Date(),
+      phone: '+91' + mobile, phoneVerifiedAt: new Date(), isVerified: true,
+      addresses: [{ label: 'Home', fullName: 'Asha Rao', phone: '+91' + mobile, line1: '2 Demo Road', city: 'Bengaluru', state: 'Karnataka', postalCode: '560001', country: 'India', isDefault: true }] });
+    const staff = await UserModel.create({ name: 'Staff Member', email: email(), passwordHash: 'mock', role: 'admin', isVerified: true });
+    onTestFinished(async () => { await UserModel.deleteMany({ _id: { $in: [user._id, staff._id] } }); });
+    const bearer = (id: unknown, role: string) => 'Bearer ' + jwt.sign({ userId: String(id), role }, env.JWT_ACCESS_SECRET);
+    const preference = consent();
+    await browser('/meta/consent').send(preference).expect(200);
+    const consentRef = hash(pixelId + ':' + preference.consentId);
+    const commerce = { contents: [{ id: 'fixture-1', quantity: 1, item_price: 999 }], value: 999 };
+    const event = (name: string, extra: Record<string, unknown> = {}) => ({
+      pixelId, consentId: preference.consentId, fbp, eventId: name.toLowerCase() + ':' + randomUUID(), name, path: '/cart', ...extra
+    });
+    const queued = async (eventId: string) => (await MetaConversionModel.findOne({ pixelId, 'event.event_id': eventId }).lean())?.event as MetaGraphEvent | undefined;
+
+    const initiate = event('InitiateCheckout', { commerce });
+    await browser('/meta/events').set('Authorization', bearer(user._id, 'customer')).send(initiate).expect(202);
+    expect((await queued(initiate.eventId))?.user_data).toEqual({
+      client_user_agent: 'Cruisin integration test', client_ip_address: expect.any(String), fbp,
+      em: [hash(shopperEmail)], ph: [hash('91' + mobile)], fn: [hash('asha')], ln: [hash('rao')],
+      ct: [hash('bengaluru')], st: [hash('karnataka')], zp: [hash('560001')], country: [hash('in')],
+      external_id: [hash(String(user._id)), hash('browser:' + consentRef)]
+    });
+
+    const payment = event('AddPaymentInfo', { commerce: { ...commerce, payment_method: 'online' } });
+    await browser('/meta/events').send(payment).expect(202);
+    expect((await queued(payment.eventId))?.user_data).toEqual({
+      client_user_agent: 'Cruisin integration test', client_ip_address: expect.any(String), fbp,
+      external_id: [hash('browser:' + consentRef)]
+    });
+
+    const page = event('PageView');
+    await browser('/meta/events').set('Authorization', bearer(user._id, 'customer')).send(page).expect(202);
+    expect(Object.keys((await queued(page.eventId))?.user_data ?? {}).sort()).toEqual(['client_ip_address', 'client_user_agent', 'fbp']);
+
+    await browser('/meta/events').set('Authorization', bearer(staff._id, 'admin')).send(event('InitiateCheckout', { commerce })).expect(200);
+    await browser('/meta/events').set('Authorization', bearer(user._id, 'customer'))
+      .send({ ...event('InitiateCheckout', { commerce }), consentId: randomUUID() }).expect(200);
+    expect(await MetaConversionModel.countDocuments({ pixelId })).toBe(3);
+    const stored = JSON.stringify(await MetaConversionModel.find({ pixelId }).lean());
+    expect(stored).not.toContain(shopperEmail);
+    expect(stored).not.toContain(mobile);
+    expect(stored).not.toMatch(/Bengaluru|Asha/);
   });
 
   it('sends a documented Graph request with the staging test code and handles API errors', async () => {

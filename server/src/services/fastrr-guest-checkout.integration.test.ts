@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import mongoose, { Types } from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProviderModel } from '../models/auth-provider.model.js';
@@ -6,6 +7,7 @@ import { CouponModel } from '../models/coupon.model.js';
 import { CouponRedemptionModel } from '../models/coupon-redemption.model.js';
 import { FastrrCatalogIdModel } from '../models/fastrr-catalog-id.model.js';
 import { LogisticsJobModel } from '../models/logistics-job.model.js';
+import { MetaConsentModel, MetaConversionModel } from '../models/meta-conversion.model.js';
 import { OrderModel } from '../models/order.model.js';
 import { ProductModel } from '../models/product.model.js';
 import { SiteSettingsModel } from '../models/site-settings.model.js';
@@ -168,6 +170,56 @@ describe('signed-out Fastrr checkout', () => {
     const { started } = await placeGuestOrder(phone);
     expect(await OrderModel.findById(started.orderId).lean()).toMatchObject({ user: existing._id, orderStatus: 'placed' });
     await expect(OrderService.claimFastrrGuest(started.orderId, started.claim!)).resolves.toMatchObject({ customerId: String(existing._id) });
+  });
+
+  it('reports a consented signed-out order to Meta as a Purchase with hashed customer keys', async () => {
+    const phone = '9876500009';
+    phones.push('+91' + phone);
+    const pixelId = '100000000000009';
+    const consentRef = createHash('sha256').update(pixelId + ':' + randomUUID()).digest('hex');
+    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+    Object.assign(settings, { META_PIXEL_ID: pixelId, META_CAPI_ENABLED: true });
+    await MetaConsentModel.create({ _id: consentRef, pixelId, version: 1, grantedAt: new Date(), source: 'shopper', expiresAt: new Date(Date.now() + 86_400_000) });
+    try {
+      const { sessionId, fastrrOrderId } = await guestBag();
+      const metaAttribution = {
+        pixelId, consentRef, expiresAt: new Date(Date.now() + 86_400_000), clientUserAgent: 'Guest browser', clientIp: '203.0.113.7',
+        fbp: 'fb.1.1762902353000.1234567890', fbc: 'fb.1.1762902353000.ad-click'
+      };
+      const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'meta-' + sessionId, expectedCartVersion: 2, metaAttribution });
+      const pending = await OrderModel.findById(started.orderId).select('+fastrrVariantIds').lean();
+      expect(pending?.metaPurchase).toBeUndefined();
+      await OrderService.finalizeFastrr(started.orderId, {
+        ...codDetails(fastrrOrderId, phone, String(pending?.fastrrVariantIds?.[0])), email: ' Guest.Buyer@Example.com '
+      });
+
+      const placed = await OrderModel.findById(started.orderId).select('+metaAttribution +metaPurchasePending').lean();
+      expect(placed).toMatchObject({ orderStatus: 'placed', paymentStatus: 'cod_pending', metaPurchasePending: true,
+        metaPurchase: { eventId: 'purchase:' + started.orderId, pixelId } });
+      expect(placed?.metaAttribution?.emailHash).toBe(hash('guest.buyer@example.com'));
+
+      const { collectMetaPurchases } = await import('./meta-conversion.service.js');
+      expect(await collectMetaPurchases(pixelId)).toBe(1);
+      const queued = await MetaConversionModel.findOne({ pixelId, orderId: started.orderId }).lean();
+      expect(queued?.event).toMatchObject({
+        event_name: 'Purchase', event_id: 'purchase:' + started.orderId,
+        user_data: {
+          client_user_agent: 'Guest browser', client_ip_address: '203.0.113.7', fbp: metaAttribution.fbp, fbc: metaAttribution.fbc,
+          em: [hash('guest.buyer@example.com')], ph: [hash('91' + phone)], fn: [hash('guest')], ln: [hash('buyer')],
+          ct: [hash('newdelhi')], st: [hash('delhi')], zp: [hash('110001')], country: [hash('in')],
+          external_id: [hash(String(placed?.user)), hash('browser:' + consentRef)]
+        },
+        custom_data: { currency: 'INR', value: 1999, order_id: started.orderId }
+      });
+      // Nothing readable leaves the server, and the email hash goes with the rest of the attribution.
+      expect(JSON.stringify(queued?.event)).not.toMatch(/guest\.buyer|9876500009|New Delhi|Test street/i);
+      const cleared = await OrderModel.findById(started.orderId).select('+metaAttribution +metaPurchasePending').lean();
+      expect(cleared?.metaAttribution).toBeUndefined();
+      expect(cleared?.metaPurchasePending).toBeUndefined();
+    } finally {
+      Object.assign(settings, { META_PIXEL_ID: original.META_PIXEL_ID, META_CAPI_ENABLED: original.META_CAPI_ENABLED });
+      await Promise.all([MetaConsentModel.deleteMany({ pixelId }), MetaConversionModel.deleteMany({ pixelId })]);
+    }
   });
 
   it('ships an order whose phone belongs to staff without linking or signing in that account', async () => {

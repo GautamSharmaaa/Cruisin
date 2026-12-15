@@ -48,9 +48,13 @@ export const metaRequestSignals = (req: Request, { fbp, fbc }: MetaBrowserAttrib
   };
 };
 
+/** A signed-in customer acting for themself, or a signed-out shopper. Staff and assisted sessions never count. */
+export const isMetaShopper = (req: Request): boolean => !req.user || (req.user.role === 'customer' && !req.user.assisted);
+
 export const captureMetaCheckout = async (req: Request, attribution?: MetaBrowserAttribution): Promise<MetaOrderAttribution | undefined> => {
-  if (!attribution || attribution.pixelId !== env.META_PIXEL_ID || req.user?.role !== 'customer' ||
-      req.user.assisted || !isStorefrontMetaRequest(req) || browserOptsOut(req)) return undefined;
+  // Signed-out Fastrr checkout must be attributed too: most shoppers from ads arrive signed out.
+  if (!attribution || attribution.pixelId !== env.META_PIXEL_ID || !isMetaShopper(req) ||
+      !isStorefrontMetaRequest(req) || browserOptsOut(req)) return undefined;
 
   const signals = metaRequestSignals(req, attribution);
   if (!signals) return undefined;

@@ -36,6 +36,7 @@ import { assertCouponCustomerEligible, confirmCouponRedemption, couponUserUsageL
 import { InvoiceService } from './invoice.service.js';
 import { ReturnRefundReconciliationService } from './return-refund-reconciliation.service.js';
 import { canQueueMeta, metaPurchaseReceipt, type MetaOrderAttribution } from './meta-attribution.js';
+import { hashMetaEmail } from './meta-customer-data.js';
 import { isMetaPurchaseConfirmed } from '@cruisin/contracts/meta-commerce';
 import { FastrrCatalogService } from './fastrr-catalog.service.js';
 import { createFastrrCheckoutClient, type FastrrOrderDetails } from './fastrr-checkout-client.js';
@@ -1361,6 +1362,9 @@ export const OrderService = {
       if (purchase) {
         order.set('metaPurchase', purchase);
         order.metaPurchasePending = canQueueMeta() || undefined;
+        // Only consented orders have attribution; only the hash is kept, and it goes when the Purchase is queued.
+        const emailHash = hashMetaEmail(details.email);
+        if (emailHash) order.set('metaAttribution.emailHash', emailHash);
       }
       const summary = fastrrCheckoutSummary(details);
       order.timeline.push({ status: order.paymentStatus, timestamp: new Date(), note: 'Confirmed by Fastrr Order Details' + (summary ? `: ${summary}` : '') });
