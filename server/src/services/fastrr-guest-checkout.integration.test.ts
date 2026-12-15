@@ -452,12 +452,19 @@ describe('signed-out Fastrr checkout', () => {
     expect(await OrderModel.findById(paid.orderId).lean()).toMatchObject({ orderStatus: 'placed', stockReserved: true });
   });
 
-  it('keeps a checkout that was opened but never completed out of the shopper’s orders', async () => {
+  it('keeps a checkout that was opened but never completed out of the order lists', async () => {
     const userId = new Types.ObjectId();
     const { sessionId } = await guestBag();
     const started = await OrderService.startFastrrGuest(sessionId, undefined, { idempotencyKey: 'never-' + sessionId, expectedCartVersion: 2 });
     await OrderModel.updateOne({ _id: started.orderId }, { $set: { user: userId } });
     expect(await OrderService.list(String(userId))).toHaveLength(0);
+
+    const listed = async (view: 'active' | 'archived' | 'all' | 'unfinished'): Promise<boolean> =>
+      (await OrderService.adminList(view) as Array<{ _id: unknown }>).some((order) => String(order._id) === started.orderId);
+    expect([await listed('active'), await listed('all'), await listed('unfinished')]).toEqual([false, false, true]);
+    // Staff must see it as soon as it needs a decision, address or not.
+    await OrderModel.updateOne({ _id: started.orderId }, { $set: { fastrrReview: true } });
+    expect([await listed('active'), await listed('unfinished')]).toEqual([true, false]);
   });
 
   it('stays off unless signed-out checkout is switched on', async () => {

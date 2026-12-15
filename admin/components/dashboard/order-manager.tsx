@@ -21,8 +21,8 @@ import type { OrderDto } from '@/types/dto.types';
 export interface OrderManagerProps {
   orders: OrderDto[];
   isLoading: boolean;
-  view: 'active' | 'archived' | 'all';
-  onViewChange: (view: 'active' | 'archived' | 'all') => void;
+  view: 'active' | 'archived' | 'all' | 'unfinished';
+  onViewChange: (view: 'active' | 'archived' | 'all' | 'unfinished') => void;
 }
 
 const orderId = (order: OrderDto): string => order.id ?? order._id ?? order.createdAt ?? COPY.common.none;
@@ -155,7 +155,8 @@ export function OrderManager({ orders, isLoading, view, onViewChange }: OrderMan
       <AdminStat label={ORDER_MANAGEMENT_COPY.collectedRevenue} value={formatPrice(stats.revenue)} tone="gold" />
     </AdminStatsGrid>
 
-    <div className="flex flex-wrap gap-2" role="group" aria-label="Order archive view">{(['active', 'archived', 'all'] as const).map((option) => <Button key={option} variant={view === option ? 'primary' : 'secondary'} onClick={() => onViewChange(option)}>{option[0].toUpperCase() + option.slice(1)}</Button>)}</div>
+    <div className="flex flex-wrap gap-2" role="group" aria-label="Order archive view">{(['active', 'archived', 'all', 'unfinished'] as const).map((option) => <Button key={option} variant={view === option ? 'primary' : 'secondary'} onClick={() => onViewChange(option)}>{option === 'unfinished' ? 'Unfinished checkouts' : option[0].toUpperCase() + option.slice(1)}</Button>)}</div>
+    {view === 'unfinished' ? <p className="text-sm text-text-secondary">These shoppers opened checkout and did not place an order, so there is no name, phone or address. They are not orders; stock held for an open one is released when its checkout expires.</p> : null}
     <DateRangeFilter value={dateRange} onChange={setDateRange} label="Order date range" />
     {managementNotice ? <p role="status" className="border border-success/50 bg-success/10 p-4 text-sm text-success">{managementNotice}</p> : null}
     {managementError ? <p role="alert" className="border border-danger/50 bg-danger/10 p-4 text-sm text-danger">{managementError}</p> : null}

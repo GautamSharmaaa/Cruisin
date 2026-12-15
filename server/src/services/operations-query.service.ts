@@ -26,6 +26,7 @@ import { ApiError } from "../utils/api-error.js";
 import type { OperationPage } from "../validators/operations.validator.js";
 import { effectivePermissions } from "./employee-auth.service.js";
 import type { EmployeeRole } from "@cruisin/contracts";
+import { exceptUnfinishedCheckouts } from "../utils/order-filters.js";
 export const OperationsQueryService = {
   async summary(ctx: OperationsContext) {
     permit(ctx, "tasks.view");
@@ -160,7 +161,7 @@ export const OperationsQueryService = {
     return OrderModel.find(
       tasks
         ? { _id: { $in: tasks.map((t) => t.order) } }
-        : { orderStatus: { $nin: ["cancelled", "delivered"] } },
+        : { orderStatus: { $nin: ["cancelled", "delivered"] }, ...exceptUnfinishedCheckouts },
     )
       .select("_id orderNumber items.title")
       .sort({ createdAt: -1 })

@@ -23,6 +23,7 @@ import {
 import { authorizeAttachments } from "./media/media.service.js";
 import { LogisticsService } from "./logistics/logistics.service.js";
 import type { OperationPage } from "../validators/operations.validator.js";
+import { exceptUnfinishedCheckouts } from "../utils/order-filters.js";
 export const measurementSchema = z
   .object({
     weightKg: z.number().positive().max(1000),
@@ -153,6 +154,7 @@ export const FulfillmentService = {
     )
       throw new ApiError(400, "Valid date range required");
     const filter = {
+      ...exceptUnfinishedCheckouts,
       ...(tasks ? { _id: { $in: tasks.map((t) => t.order) } } : {}),
       ...(page.status === "all"
         ? {}

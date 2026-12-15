@@ -39,6 +39,7 @@ import { canQueueMeta, metaPurchaseReceipt, type MetaOrderAttribution } from './
 import { isMetaPurchaseConfirmed } from '@cruisin/contracts/meta-commerce';
 import { FastrrCatalogService } from './fastrr-catalog.service.js';
 import { createFastrrCheckoutClient, type FastrrOrderDetails } from './fastrr-checkout-client.js';
+import { exceptUnfinishedCheckouts, unfinishedCheckout } from '../utils/order-filters.js';
 import { verifyFastrrOrder, fastrrCheckoutAddresses, fastrrCheckoutSummary } from './fastrr-order-verification.js';
 import { fastrrCheckoutCustomer, fastrrVerifiedPhone } from './fastrr-customer.service.js';
 
@@ -1766,15 +1767,14 @@ export const OrderService = {
   },
 
   async list(userId: string): Promise<unknown[]> {
-    // A checkout the shopper opened but never completed has no address and is not an order to them.
-    const orders = await OrderModel.find({
-      user: userId,
-      $nor: [{ paymentProvider: 'fastrr', shippingAddress: { $exists: false }, fastrrReview: { $ne: true } }]
-    }).sort({ createdAt: -1 }).lean();
+    // A checkout the shopper opened but never completed is not an order to them.
+    const orders = await OrderModel.find({ user: userId, ...exceptUnfinishedCheckouts }).sort({ createdAt: -1 }).lean();
     return orders.map(shopperOrderRead);
   },
-  async adminList(view: 'active' | 'archived' | 'all' = 'active'): Promise<unknown[]> {
-    const filter = view === 'archived' ? { archivedAt: { $exists: true } } : view === 'all' ? {} : { archivedAt: { $exists: false } };
+  async adminList(view: 'active' | 'archived' | 'all' | 'unfinished' = 'active'): Promise<unknown[]> {
+    // Unfinished checkouts have their own view so they are never mistaken for orders to fulfil.
+    const archive = view === 'archived' ? { archivedAt: { $exists: true } } : view === 'active' ? { archivedAt: { $exists: false } } : {};
+    const filter = view === 'unfinished' ? unfinishedCheckout : { ...archive, ...exceptUnfinishedCheckouts };
     const orders = await OrderModel.find(filter).sort({ createdAt: -1 }).lean();
     return (await withAdminOrderImages(orders)).map(normalizeOrderRead);
   },

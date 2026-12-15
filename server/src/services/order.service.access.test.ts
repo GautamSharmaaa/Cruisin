@@ -62,7 +62,9 @@ describe('OrderService customer access', () => {
     const result = await OrderService.adminList('active');
 
     expect(result).toHaveLength(201);
-    expect(orderModel.find).toHaveBeenCalledWith({ archivedAt: { $exists: false } });
+    expect(orderModel.find).toHaveBeenCalledWith({
+      archivedAt: { $exists: false }, $nor: [{ paymentProvider: 'fastrr', shippingAddress: { $exists: false }, fastrrReview: { $ne: true } }]
+    });
     expect(sort).toHaveBeenCalledWith({ createdAt: -1 });
   });
 
