@@ -25,8 +25,21 @@ import { metaRouter } from './meta.routes.js';
 import { storefrontActivityRouter } from './storefront-activity.routes.js';
 import { fastrrCatalogRouter } from './fastrr-catalog.routes.js';
 import { fastrrCheckoutRouter, fastrrWebhookRouter } from './fastrr-checkout.routes.js';
+import { orderAlertImageOrderId, renderOrderAlertImage } from '../../services/order-alert-image.service.js';
+import { asyncHandler } from '../../utils/async-handler.js';
+import { ApiError } from '../../utils/api-error.js';
 
 export const v1Router = Router();
+v1Router.get('/whatsapp-order-images/:token.jpg', asyncHandler(async (req, res) => {
+  const orderId = orderAlertImageOrderId(String(req.params.token ?? ''));
+  if (!orderId) throw new ApiError(404, 'Order image not found');
+  res.set('Cache-Control', 'private, max-age=3600');
+  res.type('image/jpeg');
+  if (req.method === 'HEAD') { res.end(); return; }
+  const image = await renderOrderAlertImage(orderId);
+  if (!image) throw new ApiError(404, 'Order image not found');
+  res.send(image);
+}));
 v1Router.use('/fastrr/catalog', fastrrCatalogRouter);
 v1Router.use('/fastrr/checkout', fastrrCheckoutRouter);
 v1Router.use('/webhooks/fastrr', fastrrWebhookRouter);

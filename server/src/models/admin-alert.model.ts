@@ -12,6 +12,8 @@ const delivery = new Schema({
   recipient: { type: String, required: true },
   category: { type: String, required: true },
   reference: { type: String, required: true },
+  orderId: String,
+  skus: String,
   status: { type: String, enum: ['queued', 'sending', 'submitted', 'failed', 'skipped'], default: 'queued' },
   nextAttempt: { type: Date, required: true },
   attempts: { type: Number, default: 0 },

@@ -8,15 +8,47 @@ import { ExchangeRequestModel } from '../models/exchange-request.model.js';
 import { ReturnRequestModel } from '../models/return-request.model.js';
 import { OperationsNotificationModel } from '../models/operations-event.model.js';
 import { logger } from '../utils/logger.js';
+import { orderAlertImagePath } from './order-alert-image.service.js';
 
 const settingsId = 'whatsapp';
-const hasProvider = (): boolean => Boolean(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN &&
-  env.TWILIO_WHATSAPP_FROM && /^HX[a-f0-9]{32}$/i.test(env.TWILIO_ADMIN_ALERT_CONTENT_SID ?? ''));
+const hasProvider = (template: string | undefined): boolean => Boolean(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN &&
+  env.TWILIO_WHATSAPP_FROM && /^HX[a-f0-9]{32}$/i.test(template ?? ''));
+type DeliveryStatus = 'local' | 'configured' | 'setup_required' | 'awaiting_approval' | 'template_unavailable' | 'provider_unavailable';
+const approvalCache = new Map<string, { until: number; status: Promise<DeliveryStatus> }>();
+const providerClient = () => twilio(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN, { timeout: 10_000 });
+
+async function statusFor(template: string | undefined): Promise<DeliveryStatus> {
+  if (env.APP_ENV !== 'production') return 'local';
+  if (!template || !hasProvider(template)) return 'setup_required';
+  const now = Date.now();
+  const cached = approvalCache.get(template);
+  if (cached && cached.until > now) return cached.status;
+  const status = (async (): Promise<DeliveryStatus> => {
+    try {
+      const approval = await providerClient().content.v1.contents(template).approvalFetch().fetch();
+      const current = String(approval.whatsapp?.status ?? '').toLowerCase();
+      if (current === 'approved') return 'configured';
+      if (['rejected', 'paused', 'disabled'].includes(current)) return 'template_unavailable';
+      return 'awaiting_approval';
+    } catch {
+      return 'provider_unavailable';
+    }
+  })();
+  approvalCache.set(template, { until: now + 60_000, status });
+  return status;
+}
 
 export async function getAdminAlertSettings() {
-  const preferences = await AdminAlertPreferencesModel.findById(settingsId).lean();
-  const delivery = env.APP_ENV !== 'production' ? 'local' : hasProvider() ? 'configured' : 'setup_required';
-  return { recipients: preferences?.recipients ?? [], delivery };
+  const [preferences, delivery, orderDelivery] = await Promise.all([
+    AdminAlertPreferencesModel.findById(settingsId).lean(),
+    statusFor(env.TWILIO_ADMIN_ALERT_CONTENT_SID),
+    statusFor(env.TWILIO_ADMIN_ORDER_ALERT_CONTENT_SID),
+  ]);
+  return {
+    recipients: preferences?.recipients ?? [],
+    delivery,
+    orderDelivery,
+  };
 }
 
 export async function saveAdminAlertSettings(recipients: string[]) {
@@ -38,6 +70,7 @@ type EventRow = {
   createdAt: Date;
   updatedAt: Date;
   orderNumber?: string | null;
+  items?: { sku: string }[];
   dedupeKey?: string;
 };
 type Cursor = { at: Date; id: Types.ObjectId };
@@ -45,17 +78,28 @@ const category: Record<string, string> = {
   orders: 'New order', returns: 'Return request', exchanges: 'Exchange request', employee: 'Employee website activity',
 };
 
-async function collectEvents(): Promise<void> {
+const sources = ['orders', 'returns', 'exchanges', 'employee'] as const;
+type Source = typeof sources[number];
+
+export function orderAlertSkuSummary(items: { sku: string }[]): string {
+  const skus = [...new Set(items.map(({ sku }) => sku.trim().replace(/\s+/g, ' ')).filter(Boolean))];
+  const text = skus.join(', ');
+  if (text.length <= 700) return text || 'See order in Cruisin Admin';
+  const lastCompleteSku = text.lastIndexOf(', ', 645);
+  return lastCompleteSku > 0 ? text.slice(0, lastCompleteSku) + ' (see photo for all SKUs)' : 'See photo for all SKUs';
+}
+
+async function collectEvents(enabledSources: Source[], cutoff: Date | undefined): Promise<void> {
   const preferences = await AdminAlertPreferencesModel.findById(settingsId);
   if (!preferences?.enabledSince || !preferences.recipients.length) return;
   const { enabledSince, recipients } = preferences;
-  const sources = ['orders', 'returns', 'exchanges', 'employee'] as const;
-  for (const source of sources) {
+  const since = cutoff && cutoff > enabledSince ? cutoff : enabledSince;
+  for (const source of enabledSources) {
     const cursor = preferences.cursors?.get(source) as Cursor | undefined;
     const date = source === 'employee' ? 'createdAt' : 'updatedAt';
     const query = {
       $and: [
-        { createdAt: { $gte: enabledSince } },
+        { createdAt: { $gte: since } },
         cursor ? { $or: [{ [date]: { $gt: cursor.at } }, { [date]: cursor.at, _id: { $gt: cursor.id } }] } : {},
       ],
     };
@@ -65,7 +109,7 @@ async function collectEvents(): Promise<void> {
         case 'orders': return OrderModel.find({
           ...query, isTestOrder: { $ne: true }, isAnalyticsTestData: { $ne: true },
           paymentStatus: { $in: ['paid', 'partially_paid', 'cod_pending', 'cod_collected', 'refunded', 'partially_refunded'] },
-        }).select('createdAt updatedAt orderNumber').sort(sort).limit(50).lean();
+        }).select('createdAt updatedAt orderNumber items.sku').sort(sort).limit(50).lean();
         case 'returns': return ReturnRequestModel.find({ ...query, status: { $ne: 'payment_pending' } }).select('createdAt updatedAt').sort(sort).limit(50).lean();
         case 'exchanges': return ExchangeRequestModel.find({ ...query, status: { $ne: 'payment_pending' } }).select('createdAt updatedAt').sort(sort).limit(50).lean();
         case 'employee': return OperationsNotificationModel.find(query).select('createdAt updatedAt dedupeKey').sort(sort).limit(50).lean();
@@ -77,10 +121,14 @@ async function collectEvents(): Promise<void> {
       const reference = row.orderNumber || (operationsKey
         ? createHash('sha256').update(operationsKey).digest('hex').slice(0, 12).toUpperCase()
         : String(row._id).toUpperCase());
+      const order = source === 'orders' ? {
+        orderId: String(row._id),
+        skus: orderAlertSkuSummary(row.items ?? []),
+      } : {};
       await AdminAlertDeliveryModel.bulkWrite(recipients.map(recipient => ({
         updateOne: {
           filter: { _id: createHash('sha256').update(JSON.stringify([source, eventKey, recipient])).digest('hex') },
-          update: { $setOnInsert: { recipient, category: category[source], reference, status: 'queued', nextAttempt: new Date(), attempts: 0, createdAt: new Date(), updatedAt: new Date() } },
+          update: { $setOnInsert: { ...order, recipient, category: category[source], reference, status: 'queued', nextAttempt: new Date(), attempts: 0, createdAt: new Date(), updatedAt: new Date() } },
           upsert: true, timestamps: false,
         },
       })));
@@ -97,17 +145,29 @@ async function collectEvents(): Promise<void> {
 }
 
 export async function processAdminAlerts(): Promise<void> {
-  if (env.APP_ENV !== 'production' || !hasProvider()) return;
-  await collectEvents();
+  if (env.APP_ENV !== 'production') return;
+  const orderTemplate = env.TWILIO_ADMIN_ORDER_ALERT_CONTENT_SID;
+  const generalTemplate = env.TWILIO_ADMIN_ALERT_CONTENT_SID;
+  const [orderStatus, generalStatus] = await Promise.all([statusFor(orderTemplate), statusFor(generalTemplate)]);
+  const ordersReady = orderStatus === 'configured';
+  const generalReady = generalStatus === 'configured';
+  const enabledSources = sources.filter(source => source === 'orders' ? ordersReady : generalReady);
+  if (!enabledSources.length) return;
+  const cutoff = env.WHATSAPP_ADMIN_ALERTS_START_AT ? new Date(env.WHATSAPP_ADMIN_ALERTS_START_AT) : undefined;
+  await collectEvents(enabledSources, cutoff);
   // An interrupted submission has an unknown outcome. Retrying it could send a duplicate.
   await AdminAlertDeliveryModel.updateMany(
     { status: 'sending', updatedAt: { $lt: new Date(Date.now() - 5 * 60_000) } },
     { $set: { status: 'failed' } },
   );
-  const provider = twilio(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN, { timeout: 10_000 });
+  const provider = providerClient();
+  const ready = [
+    ...(ordersReady ? [{ orderId: { $exists: true } }] : []),
+    ...(generalReady ? [{ orderId: { $exists: false }, category: { $ne: category.orders } }] : []),
+  ];
   for (let count = 0; count < 10; count += 1) {
     const delivery = await AdminAlertDeliveryModel.findOneAndUpdate(
-      { status: 'queued', nextAttempt: { $lte: new Date() } },
+      { status: 'queued', nextAttempt: { $lte: new Date() }, $or: ready, ...(cutoff ? { createdAt: { $gte: cutoff } } : {}) },
       { $set: { status: 'sending' }, $inc: { attempts: 1 } },
       { returnDocument: 'after', sort: { nextAttempt: 1 } },
     );
@@ -119,11 +179,16 @@ export async function processAdminAlerts(): Promise<void> {
     }
     let providerSid: string;
     try {
+      const variables = delivery.orderId ? {
+        1: delivery.reference,
+        2: delivery.skus || 'See order in Cruisin Admin',
+        3: orderAlertImagePath(delivery.orderId),
+      } : { 1: delivery.category, 2: delivery.reference };
       const message = await provider.messages.create({
         from: 'whatsapp:' + env.TWILIO_WHATSAPP_FROM?.replace(/^whatsapp:/, ''),
         to: 'whatsapp:' + delivery.recipient,
-        contentSid: env.TWILIO_ADMIN_ALERT_CONTENT_SID,
-        contentVariables: JSON.stringify({ 1: delivery.category, 2: delivery.reference }),
+        contentSid: delivery.orderId ? orderTemplate : generalTemplate,
+        contentVariables: JSON.stringify(variables),
       });
       providerSid = message.sid;
     } catch (error) {

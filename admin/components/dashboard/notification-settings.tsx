@@ -6,13 +6,17 @@ import { useState, type FormEvent } from 'react';
 import { useAdminMe } from '@/hooks/useAdminResources';
 import { api } from '@/lib/api';
 
-type Settings = { recipients: string[]; delivery: 'local' | 'configured' | 'setup_required' };
+type DeliveryStatus = 'local' | 'configured' | 'setup_required' | 'awaiting_approval' | 'template_unavailable' | 'provider_unavailable';
+type Settings = { recipients: string[]; delivery: DeliveryStatus; orderDelivery?: DeliveryStatus };
 const endpoint = '/admin/notification-settings';
 const settingsKey = ['admin', 'notification-settings'] as const;
 const modes = {
   local: 'Local mode · WhatsApp delivery is off',
   configured: 'WhatsApp provider configured',
   setup_required: 'WhatsApp provider setup required',
+  awaiting_approval: 'Waiting for WhatsApp template approval',
+  template_unavailable: 'WhatsApp template unavailable',
+  provider_unavailable: 'WhatsApp approval status could not be checked',
 };
 
 export function NotificationSettings() {
@@ -57,7 +61,10 @@ function RecipientForm({ settings }: { settings: Settings }) {
   return <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,.65fr)]">
     <form onSubmit={submit} className="workspace-widget gap-4">
       <div className="workspace-widget-title"><h2 className="flex items-center gap-2"><MessageCircle size={18} className="text-accent-gold" />WhatsApp recipients</h2></div>
-      <p className="text-sm text-text-secondary">{modes[settings.delivery]}</p>
+      <div className="grid gap-1 text-sm text-text-secondary">
+        <p>Order alerts · {modes[settings.orderDelivery ?? settings.delivery]}</p>
+        <p>Other alerts · {modes[settings.delivery]}</p>
+      </div>
       <label htmlFor="whatsapp-recipients" className="text-sm font-semibold">Phone numbers</label>
       <textarea id="whatsapp-recipients" rows={5} value={input} disabled={save.isPending} onChange={event => { setInput(event.target.value); setError(''); save.reset(); }}
         aria-describedby="whatsapp-recipient-help" className="resize-y border border-border bg-background-primary p-3 font-mono text-sm" />
