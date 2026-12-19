@@ -38,16 +38,30 @@ async function statusFor(template: string | undefined): Promise<DeliveryStatus> 
   return status;
 }
 
+async function getOrderAlertTemplate() {
+  const customerTemplate = env.TWILIO_ADMIN_ORDER_CUSTOMER_ALERT_CONTENT_SID;
+  const customerStatus = customerTemplate ? await statusFor(customerTemplate) : undefined;
+  if (customerStatus === 'configured') {
+    return { sid: customerTemplate, status: customerStatus, includeCustomer: true };
+  }
+  const legacyTemplate = env.TWILIO_ADMIN_ORDER_ALERT_CONTENT_SID;
+  const legacyStatus = await statusFor(legacyTemplate);
+  if (legacyStatus === 'configured') {
+    return { sid: legacyTemplate, status: legacyStatus, includeCustomer: false };
+  }
+  return { sid: undefined, status: customerStatus ?? legacyStatus, includeCustomer: false };
+}
+
 export async function getAdminAlertSettings() {
-  const [preferences, delivery, orderDelivery] = await Promise.all([
+  const [preferences, delivery, orderTemplate] = await Promise.all([
     AdminAlertPreferencesModel.findById(settingsId).lean(),
     statusFor(env.TWILIO_ADMIN_ALERT_CONTENT_SID),
-    statusFor(env.TWILIO_ADMIN_ORDER_ALERT_CONTENT_SID),
+    getOrderAlertTemplate(),
   ]);
   return {
     recipients: preferences?.recipients ?? [],
     delivery,
-    orderDelivery,
+    orderDelivery: orderTemplate.status,
   };
 }
 
@@ -87,6 +101,13 @@ export function orderAlertSkuSummary(items: { sku: string }[]): string {
   if (text.length <= 700) return text || 'See order in Cruisin Admin';
   const lastCompleteSku = text.lastIndexOf(', ', 645);
   return lastCompleteSku > 0 ? text.slice(0, lastCompleteSku) + ' (see photo for all SKUs)' : 'See photo for all SKUs';
+}
+
+async function orderAlertCustomerName(orderId: string): Promise<string> {
+  const order = await OrderModel.findById(orderId).select('shippingAddress.fullName billingAddress.fullName').lean();
+  const name = order?.shippingAddress?.fullName?.trim() || order?.billingAddress?.fullName?.trim() || 'Name unavailable';
+  const characters = Array.from(name.replace(/\s+/g, ' '));
+  return characters.length > 100 ? characters.slice(0, 99).join('') + '…' : characters.join('');
 }
 
 async function collectEvents(enabledSources: Source[], cutoff: Date | undefined): Promise<void> {
@@ -146,10 +167,9 @@ async function collectEvents(enabledSources: Source[], cutoff: Date | undefined)
 
 export async function processAdminAlerts(): Promise<void> {
   if (env.APP_ENV !== 'production') return;
-  const orderTemplate = env.TWILIO_ADMIN_ORDER_ALERT_CONTENT_SID;
   const generalTemplate = env.TWILIO_ADMIN_ALERT_CONTENT_SID;
-  const [orderStatus, generalStatus] = await Promise.all([statusFor(orderTemplate), statusFor(generalTemplate)]);
-  const ordersReady = orderStatus === 'configured';
+  const [orderTemplate, generalStatus] = await Promise.all([getOrderAlertTemplate(), statusFor(generalTemplate)]);
+  const ordersReady = orderTemplate.status === 'configured';
   const generalReady = generalStatus === 'configured';
   const enabledSources = sources.filter(source => source === 'orders' ? ordersReady : generalReady);
   if (!enabledSources.length) return;
@@ -178,22 +198,27 @@ export async function processAdminAlerts(): Promise<void> {
       continue;
     }
     let providerSid: string;
+    let startedSubmission = false;
     try {
-      const variables = delivery.orderId ? {
-        1: delivery.reference,
-        2: delivery.skus || 'See order in Cruisin Admin',
-        3: orderAlertImagePath(delivery.orderId),
-      } : { 1: delivery.category, 2: delivery.reference };
+      let variables: Record<number, string> = { 1: delivery.category, 2: delivery.reference };
+      if (delivery.orderId) {
+        const skus = delivery.skus || 'See order in Cruisin Admin';
+        const image = orderAlertImagePath(delivery.orderId);
+        variables = orderTemplate.includeCustomer
+          ? { 1: delivery.reference, 2: await orderAlertCustomerName(delivery.orderId), 3: skus, 4: image }
+          : { 1: delivery.reference, 2: skus, 3: image };
+      }
+      startedSubmission = true;
       const message = await provider.messages.create({
         from: 'whatsapp:' + env.TWILIO_WHATSAPP_FROM?.replace(/^whatsapp:/, ''),
         to: 'whatsapp:' + delivery.recipient,
-        contentSid: delivery.orderId ? orderTemplate : generalTemplate,
+        contentSid: delivery.orderId ? orderTemplate.sid : generalTemplate,
         contentVariables: JSON.stringify(variables),
       });
       providerSid = message.sid;
     } catch (error) {
       const status = (error as { status?: number }).status;
-      const retry = status === 429 && delivery.attempts < 4;
+      const retry = (!startedSubmission || status === 429) && delivery.attempts < 4;
       await delivery.updateOne({ status: retry ? 'queued' : 'failed', nextAttempt: new Date(Date.now() + 60_000 * delivery.attempts) });
       logger.warn('Admin WhatsApp alert submission failed', { deliveryId: delivery.id, status });
       continue;

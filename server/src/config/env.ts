@@ -96,6 +96,7 @@ const envSchema = z.object({
   TWILIO_WHATSAPP_FROM: optionalSecret,
   TWILIO_ADMIN_ALERT_CONTENT_SID: optionalSecret,
   TWILIO_ADMIN_ORDER_ALERT_CONTENT_SID: optionalSecret,
+  TWILIO_ADMIN_ORDER_CUSTOMER_ALERT_CONTENT_SID: optionalSecret,
   WHATSAPP_ADMIN_ALERTS_START_AT: z.preprocess(value => value === '' ? undefined : value, z.iso.datetime().optional()),
   TWILIO_WHATSAPP_CONTENT_SID: z.preprocess((value) => value === '' ? undefined : value, z.string().regex(/^HX[0-9a-fA-F]{32}$/, 'TWILIO_WHATSAPP_CONTENT_SID must be a Twilio HX Content SID').optional()),
   TWILIO_SMS_FROM: optionalSecret,
