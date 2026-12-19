@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import sharp, { type OverlayOptions } from 'sharp';
 import { env } from '../config/env.js';
 import { OrderModel } from '../models/order.model.js';
+import { resolvePublicMedia } from './media/reference-resolver.service.js';
 import { withAdminOrderImages } from './order-images.service.js';
 
 const audience = 'cruisin-whatsapp-order-photo';
@@ -63,20 +64,35 @@ const escapeSvg = (value: string): string => value.replace(/[&<>"']/g, char => (
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
 })[char] ?? '');
 
+async function loadPhotos(items: { sku: string; image?: string }[], photos: Map<string, Buffer | null>) {
+  const resolved = await resolvePublicMedia(items) as typeof items;
+  const sources = [...new Set(resolved.flatMap(item => item.image && !photos.has(item.image) ? [item.image] : []))];
+  const signal = AbortSignal.timeout(3500);
+  await Promise.all(Array.from({ length: Math.min(8, sources.length) }, async () => {
+    while (sources.length && !signal.aborted) {
+      const source = sources.pop();
+      if (source) photos.set(source, await thumbnail(source, signal));
+    }
+  }));
+  return new Map(resolved.map(item => [item.sku, item.image ? photos.get(item.image) : null]));
+}
+
 export async function renderOrderAlertImage(orderId: string): Promise<Buffer | null> {
   const order = await OrderModel.findById(orderId).select('items.product items.variant items.sku items.image').lean();
   if (!order?.items.length) return null;
   const [withImages] = await withAdminOrderImages([order]);
   const items = Array.from(new Map(withImages.items?.map(item => [item.sku, item])).values());
-  const sources = [...new Set(items.flatMap(item => item.image ? [item.image] : []))];
   const thumbs = new Map<string, Buffer | null>();
-  const signal = AbortSignal.timeout(7000);
-  await Promise.all(Array.from({ length: Math.min(8, sources.length) }, async () => {
-    while (sources.length && !signal.aborted) {
-      const source = sources.pop();
-      if (source) thumbs.set(source, await thumbnail(source, signal));
+  const photos = await loadPhotos(items, thumbs);
+  const unavailable = items.filter(item => !photos.get(item.sku));
+  if (unavailable.length) {
+    // Older orders can still point at retired media even when the variant has a current image.
+    const missingImages = unavailable.map(({ product, variant, sku }) => ({ product, variant, sku, image: undefined }));
+    const [fallback] = await withAdminOrderImages([{ items: missingImages }]);
+    for (const [sku, photo] of await loadPhotos(fallback.items, thumbs)) {
+      if (photo) photos.set(sku, photo);
     }
-  }));
+  }
   const columns = Math.min(6, Math.ceil(Math.sqrt(items.length)));
   const width = columns * tileWidth;
   const height = Math.ceil(items.length / columns) * tileHeight;
@@ -84,7 +100,7 @@ export async function renderOrderAlertImage(orderId: string): Promise<Buffer | n
   const labels = items.map((item, index) => {
     const left = (index % columns) * tileWidth;
     const top = Math.floor(index / columns) * tileHeight;
-    const photo = item.image ? thumbs.get(item.image) : null;
+    const photo = photos.get(item.sku);
     if (photo) layers.push({ input: photo, left: left + 4, top: top + 4 });
     const center = left + tileWidth / 2;
     const placeholder = photo ? '' : `<text x="${center}" y="${top + photoHeight / 2}">Photo unavailable</text>`;
@@ -92,7 +108,7 @@ export async function renderOrderAlertImage(orderId: string): Promise<Buffer | n
     const fontSize = Math.min(14, 280 / Math.max(1, item.sku.length));
     return `${placeholder}<text x="${center}" y="${top + tileHeight - 12}" font-size="${fontSize}">${sku}</text>`;
   }).join('');
-  const overlay = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><g text-anchor="middle" font-family="sans-serif" font-size="13" fill="#212121">${labels}</g></svg>`);
+  const overlay = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><g text-anchor="middle" font-family="DejaVu Sans Mono, monospace" font-size="13" fill="#212121">${labels}</g></svg>`);
   return sharp({ create: { width, height, channels: 3, background: '#f5f4f2' } })
     .composite([...layers, { input: overlay }]).jpeg({ quality: 83 }).toBuffer();
 }

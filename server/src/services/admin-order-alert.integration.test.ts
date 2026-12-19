@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { env } from '../config/env.js';
 import { AdminAlertDeliveryModel, AdminAlertPreferencesModel } from '../models/admin-alert.model.js';
 import { OrderModel } from '../models/order.model.js';
+import { ProductModel } from '../models/product.model.js';
 import { processAdminAlerts } from './admin-alert.service.js';
 import { orderAlertImageOrderId, renderOrderAlertImage } from './order-alert-image.service.js';
 
@@ -85,4 +86,35 @@ it('submits one WhatsApp message per order per recipient with all SKUs and a sig
   expect(imageRequest).toHaveBeenCalledTimes(2);
   expect(await sharp(collage!).metadata()).toMatchObject({ format: 'jpeg', width: 384, height: 184 });
   expect(await AdminAlertDeliveryModel.countDocuments({ orderId: order.id, status: 'submitted' })).toBe(1);
+});
+
+it('uses the current variant photo when an order snapshot URL stops working', async () => {
+  env.CLIENT_URL = 'https://shop.example.test';
+  const product = new Types.ObjectId();
+  const variant = new Types.ObjectId();
+  const sku = 'NAVY-M';
+  const savedImage = 'https://shop.example.test/retired.jpg';
+  const currentImage = 'https://shop.example.test/navy.jpg';
+  await ProductModel.collection.insertOne({
+    _id: product,
+    variants: [{ _id: variant, sku, color: 'Navy', images: [{ url: currentImage }] }],
+  });
+  const orderId = new Types.ObjectId();
+  await OrderModel.collection.insertOne({
+    _id: orderId,
+    items: [{ product, variant, sku, image: savedImage }],
+  });
+
+  const png = await sharp({ create: { width: 24, height: 24, channels: 3, background: '#123456' } }).png().toBuffer();
+  const imageRequest = vi.fn(async (url: URL) => {
+    if (url.searchParams.get('url') === currentImage) {
+      return new Response(new Uint8Array(png), { headers: { 'content-type': 'image/png' } });
+    }
+    return new Response(null, { status: 401 });
+  });
+  vi.stubGlobal('fetch', imageRequest);
+  const collage = await renderOrderAlertImage(String(orderId));
+  expect(imageRequest.mock.calls.map(([url]) => url.searchParams.get('url'))).toEqual([savedImage, currentImage]);
+  const centerPixel = await sharp(collage!).extract({ left: 96, top: 75, width: 1, height: 1 }).raw().toBuffer();
+  expect([...centerPixel]).toEqual([18, 52, 87]);
 });
