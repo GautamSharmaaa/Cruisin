@@ -41,6 +41,8 @@ export const DETAIL_COPY = {
   receivedQcPending: "Received; QC pending",
   variant: "Variant",
   chooseVariant: "Choose variant",
+  searchReceivingVariants: "Search variants by product or SKU",
+  noReceivingVariants: "No variants match your search.",
   available: "· available",
   quantity: "Quantity",
   rackBin: "Rack / bin",

@@ -55,7 +55,7 @@ export interface ProductDto {
   pickupAddress?: string;
   lowStockThreshold?: number;
   lifetimeSales?: number;
-  variants?: Array<{ _id?: string; id?: string; sku: string; size: string; color: string; colorHex: string; price: number; priceOverride?: number; stock: number; enabled?: boolean; lowStockThreshold?: number; images?: Array<{ url: string; alt: string; width: number; height: number }> }>;
+  variants?: Array<{ _id?: string; id?: string; sku: string; size: string; color: string; colorHex: string; price: number; priceOverride?: number; stock: number; stockRevision?: number; enabled?: boolean; lowStockThreshold?: number; images?: Array<{ url: string; alt: string; width: number; height: number }> }>;
   gender?: 'men' | 'women' | 'unisex';
   status?: 'draft' | 'published' | 'archived';
   visibility?: 'visible' | 'hidden';

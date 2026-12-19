@@ -3,6 +3,18 @@ import { z } from "zod";
 import { employeeRoles, permissions, taskStatuses } from "@cruisin/contracts";
 import { objectIdSchema } from "./common.validator.js";
 export const operationIdSchema = z.object({ id: objectIdSchema });
+export const adminStockUpdateSchema = z.object({
+  changes: z.array(z.object({
+    product: objectIdSchema.toLowerCase(),
+    variant: objectIdSchema.toLowerCase(),
+    expectedStock: z.number().int().nonnegative(),
+    expectedRevision: z.number().int().nonnegative(),
+    stock: z.number().int().min(0).max(1_000_000),
+  }).strict()).min(1).max(100).refine(
+    changes => new Set(changes.map(change => change.variant)).size === changes.length,
+    "A SKU can only be edited once per update",
+  ),
+}).strict();
 export const operationPageSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),

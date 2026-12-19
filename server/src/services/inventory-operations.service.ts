@@ -8,6 +8,7 @@ import { z } from "zod";
 import QRCode from "qrcode";
 import { ReturnRequestModel } from "../models/return-request.model.js";
 import { ProductModel } from "../models/product.model.js";
+import { PhysicalUnitModel } from "../models/physical-unit.model.js";
 import { OrderModel } from "../models/order.model.js";
 import { EmployeeTaskModel } from "../models/employee-task.model.js";
 import { ApprovalRequestModel } from "../models/approval-request.model.js";
@@ -26,6 +27,7 @@ import {
 } from "./operations-context.js";
 import {
   adjustmentSchema,
+  adminStockUpdateSchema,
   type OperationPage,
 } from "../validators/operations.validator.js";
 export const recordOrderStockMovement = async (
@@ -229,6 +231,61 @@ const resolveCode = async (code: string, session?: ClientSession) => {
   return { product, variant };
 };
 export const InventoryOperationsService = {
+  async setAdminStock(
+    ctx: OperationsContext,
+    { changes }: z.infer<typeof adminStockUpdateSchema>,
+  ): Promise<{ updated: number }> {
+    if (ctx.actor.kind !== "admin")
+      throw new ApiError(403, "Administrator sign-in required");
+
+    const reference = randomUUID();
+    return withMongoTransaction(async (session) => {
+      const products = await ProductModel.find({
+        _id: { $in: changes.map(({ product }) => product) },
+      }).session(session ?? null);
+      const byId = new Map(products.map(product => [product.id, product]));
+      const edits = changes.flatMap(change => {
+        const variant = byId.get(change.product)?.variants.id(change.variant);
+        if (!variant) throw new ApiError(404, "Variant not found");
+        if (variant.stock === change.stock) return [];
+        if (
+          variant.stock !== change.expectedStock ||
+          (variant.stockRevision ?? 0) !== change.expectedRevision
+        ) throw new ApiError(409, `Stock changed for ${variant.sku}. Refresh and try again.`);
+        return [{ change, variant }];
+      });
+      if (!edits.length) return { updated: 0 };
+
+      const unit = await PhysicalUnitModel.findOne({
+        variant: { $in: edits.map(({ variant }) => variant._id) },
+      }).select("sku").session(session ?? null);
+      if (unit) throw new ApiError(409, `${unit.sku} already has individual warehouse records. Its availability is counted from those records.`);
+
+      await ProductModel.bulkWrite(edits.map(({ change, variant }) => ({
+        updateOne: {
+          filter: { _id: change.product, "variants._id": variant._id },
+          update: {
+            $set: { "variants.$.stock": change.stock, "variants.$.unitTracked": false },
+            $inc: { "variants.$.stockRevision": 1 },
+          },
+        },
+      })), { session });
+      await StockMovementModel.create(edits.map(({ change, variant }) => ({
+        product: change.product,
+        variant: variant._id,
+        sku: variant.sku,
+        delta: change.stock - variant.stock,
+        reason: "admin_stock_edit",
+        reference,
+        actor: ctx.actor.id,
+        before: variant.stock,
+        after: change.stock,
+        idempotencyKey: `admin-stock:${reference}:${change.variant}`,
+      })), { session, ordered: true });
+      await audit(ctx, "inventory.admin_stock_edit", reference, `Edited available stock for ${edits.length} SKUs`, session);
+      return { updated: edits.length };
+    });
+  },
   async list(ctx: OperationsContext, page: OperationPage): Promise<unknown> {
     permit(ctx, "inventory.view");
     const escaped = page.q ? literalSearch(page.q) : undefined;

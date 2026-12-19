@@ -2,7 +2,7 @@
 import { OPS_COPY as C } from "./constants/copy";
 import ReactMarkdown from "react-markdown";
 import { DETAIL_COPY as D } from "./constants/detail-copy";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Button,
   Card,
@@ -614,20 +614,140 @@ function UnitDetails({
     <Skeleton />
   );
 }
+
+interface ReceiveVariantFieldProps {
+  api: OperationsTransport;
+  query: string;
+  page: number;
+  setPage: (page: number) => void;
+}
+function ReceiveVariantField({
+  api,
+  query,
+  page,
+  setPage,
+}: ReceiveVariantFieldProps): ReactNode {
+  const { data, error, reload } = useList<InventoryRow>(
+    api,
+    "/inventory",
+    query,
+    "",
+    page,
+    100,
+  );
+
+  return (
+    <>
+      {error && (
+        <div className="ui-stack">
+          <Alert tone="danger">{error}</Alert>
+          <Button type="button" variant="secondary" onClick={reload}>
+            {C.refresh}
+          </Button>
+        </div>
+      )}
+      {!data && !error && <Skeleton />}
+      {data?.total === 0 && <p role="status">{D.noReceivingVariants}</p>}
+      <Field label={D.variant}>
+        <select className="ui-input" required name="variant">
+          <option value="">{D.chooseVariant}</option>
+          {data?.items.map((variant) => (
+            <option key={variant.variant} value={variant.variant}>
+              {variant.sku} · {variant.title} {D.available} {variant.available}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {data && data.pages > 1 && (
+        <Pagination page={page} pages={data.pages} onChange={setPage} />
+      )}
+    </>
+  );
+}
+
+interface ReceiveUnitsFormProps {
+  api: OperationsTransport;
+  onReceived: () => void;
+}
+function ReceiveUnitsForm({ api, onReceived }: ReceiveUnitsFormProps): ReactNode {
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [receiving, setReceiving] = useState(false);
+  const pendingReceipt = useRef<{ input: string; key: string } | null>(null);
+  const query = search.trim();
+
+  return (
+    <form
+      className="ui-stack"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (receiving) return;
+        const form = event.currentTarget;
+        const fields = new FormData(form);
+        const variant = fields.get("variant");
+        if (!variant) return;
+        const quantity = Number(fields.get("quantity"));
+        const location = String(fields.get("location") ?? "").trim();
+        const input = JSON.stringify([variant, quantity, location]);
+        if (pendingReceipt.current?.input !== input) {
+          pendingReceipt.current = { input, key: crypto.randomUUID() };
+        }
+        setReceiving(true);
+        void api
+          .post("/units/receive", {
+            variant,
+            quantity,
+            location,
+            idempotencyKey: pendingReceipt.current.key,
+          })
+          .then(() => {
+            pendingReceipt.current = null;
+            form.reset();
+            onReceived();
+            toast.success(D.receivedQcPending);
+          })
+          .catch(fail)
+          .finally(() => setReceiving(false));
+      }}
+    >
+      <Field label={D.searchReceivingVariants}>
+        <Input
+          type="search"
+          maxLength={100}
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setPage(1);
+          }}
+        />
+      </Field>
+      <ReceiveVariantField
+        key={JSON.stringify([query, page])}
+        api={api}
+        query={query}
+        page={page}
+        setPage={setPage}
+      />
+      <Field label={D.quantity}>
+        <Input name="quantity" type="number" min={1} max={500} required />
+      </Field>
+      <Field label={D.rackBin}>
+        <Input name="location" required />
+      </Field>
+      <Button type="submit" disabled={receiving}>
+        {D.receive}
+      </Button>
+    </form>
+  );
+}
+
 export function Units({ api, principal }: Props): ReactNode {
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const list = useList<PhysicalUnit>(api, "/units", q, "", page);
-  const [variants, setVariants] = useState<InventoryRow[]>([]);
   const [reconciliation, setReconciliation] = useState<
     { sku: string; stock: number; reconciled: boolean }[] | null
   >(null);
-  useEffect(() => {
-    void api
-      .get<{ items: InventoryRow[] }>("/inventory?limit=100")
-      .then((r) => setVariants(r.items))
-      .catch(fail);
-  }, [api]);
   return (
     <div className="ui-stack">
       <Card title={D.physicalUnits}>
@@ -646,51 +766,7 @@ export function Units({ api, principal }: Props): ReactNode {
             title={D.receivePhysicalUnits}
             trigger={<Button>{D.receiveUnits}</Button>}
           >
-            <form
-              className="ui-stack"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const f = new FormData(e.currentTarget);
-                void api
-                  .post("/units/receive", {
-                    variant: f.get("variant"),
-                    quantity: Number(f.get("quantity")),
-                    location: f.get("location"),
-                    idempotencyKey: crypto.randomUUID(),
-                  })
-                  .then(() => {
-                    list.reload();
-                    toast.success(D.receivedQcPending);
-                  })
-                  .catch(fail);
-              }}
-            >
-              <Field label={D.variant}>
-                <select className="ui-input" required name="variant">
-                  <option value="">{D.chooseVariant}</option>
-                  {variants.map((v) => (
-                    <option key={v.variant} value={v.variant}>
-                      {v.sku}
-                      {D.available}
-                      {v.available}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label={D.quantity}>
-                <Input
-                  name="quantity"
-                  type="number"
-                  min={1}
-                  max={500}
-                  required
-                />
-              </Field>
-              <Field label={D.rackBin}>
-                <Input name="location" required />
-              </Field>
-              <Button type="submit">{D.receive}</Button>
-            </form>
+            <ReceiveUnitsForm api={api} onReceived={list.reload} />
           </Dialog>
         )}
         <Button

@@ -230,6 +230,26 @@ export const usePatchProduct = () => {
   });
 };
 
+export interface AdminStockChange {
+  product: string;
+  variant: string;
+  expectedStock: number;
+  expectedRevision: number;
+  stock: number;
+}
+
+export const useUpdateProductStock = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (changes: AdminStockChange[]): Promise<void> => {
+      await api.patch('/admin/operations/inventory/stock', { changes });
+    },
+    onSuccess: async (): Promise<void> => {
+      await queryClient.invalidateQueries({ queryKey: ['admin', 'products'] });
+    }
+  });
+};
+
 export const useDuplicateProduct = () => {
   const queryClient = useQueryClient();
   return useMutation({

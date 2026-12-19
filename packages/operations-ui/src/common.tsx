@@ -59,6 +59,7 @@ export function useList<T>(
   q = "",
   status = "",
   page = 1,
+  limit = 20,
 ): { data: PageResult<T> | null; error: string; reload: () => void } {
   const [data, setData] = useState<PageResult<T> | null>(null);
   const [error, setError] = useState("");
@@ -70,7 +71,7 @@ export function useList<T>(
     const timer = setTimeout(() => {
       void api
         .get<PageResult<T>>(
-          `${path}${path.includes("?") ? "&" : "?"}page=${page}&limit=20&q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`,
+          `${path}${path.includes("?") ? "&" : "?"}page=${page}&limit=${limit}&q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`,
         )
         .then((r) => {
           if (active) setData(r);
@@ -83,7 +84,7 @@ export function useList<T>(
       active = false;
       clearTimeout(timer);
     };
-  }, [api, path, q, status, page, revision]);
+  }, [api, path, q, status, page, limit, revision]);
   return { data, error, reload: () => setRevision((x) => x + 1) };
 }
 export interface NativeSelectProps {

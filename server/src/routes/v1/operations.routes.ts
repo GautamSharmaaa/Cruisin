@@ -23,6 +23,7 @@ import rateLimit from "express-rate-limit";
 import multer from "multer";
 import { z } from "zod";
 import { requireAuth } from "../../middleware/auth.middleware.js";
+import { requireRole } from "../../middleware/admin.middleware.js";
 import {
   requireOperationsAdmin,
   requireEmployee,
@@ -79,6 +80,15 @@ operationsAdminRouter.use(
   requireAuth,
   requireOperationsAdmin,
   requireBrowserOrigin,
+);
+operationsAdminRouter.patch(
+  "/inventory/stock",
+  requireRole(["admin", "superadmin"]),
+  validate({ body: v.adminStockUpdateSchema }),
+  run((req) => InventoryOperationsService.setAdminStock(
+    contextFrom(req),
+    v.adminStockUpdateSchema.parse(req.body),
+  )),
 );
 operationsAdminRouter.get(
   "/employees",

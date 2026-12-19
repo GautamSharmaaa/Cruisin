@@ -8,8 +8,8 @@ import { type ChangeEvent, type KeyboardEvent, type ReactNode, useEffect, useMem
 import { AdminCard, AdminDisclosure, AdminSectionHeader, AdminTabs, EmptyState } from '@/components/dashboard/admin-ui';
 import { Button } from '@/components/ui/button';
 import { COPY } from '@/constants/copy';
-import { useArchiveProduct, useDuplicateProduct, usePatchProduct } from '@/hooks/useAdminMutations';
-import { type AdminProductFilters, useAdminCategories, useAdminProducts } from '@/hooks/useAdminResources';
+import { type AdminStockChange, useArchiveProduct, useDuplicateProduct, usePatchProduct, useUpdateProductStock } from '@/hooks/useAdminMutations';
+import { type AdminProductFilters, useAdminCategories, useAdminMe, useAdminProducts } from '@/hooks/useAdminResources';
 import { api } from '@/lib/api';
 import { calculateProductHealth, downloadProductsCsv, productBaseSku, productCategoryName, productColor, productId, productInsight, productStatus, productTotalStock, stockState, validateStockValue } from '@/lib/product-catalogue';
 import { cn } from '@/lib/utils';
@@ -21,6 +21,7 @@ type ProductVariant = NonNullable<ProductDto['variants']>[number];
 type ToastState = { tone: 'success' | 'error' | 'info'; message: string } | null;
 type ModalState = { title: string; body: string; action?: ReactNode } | null;
 type QuickDraft = { title: string; basePrice: string; comparePrice: string };
+type StockDraft = Omit<AdminStockChange, 'stock'> & { value: string };
 interface ApiEnvelope<TData> { data: TData; }
 interface ProductPage { items: ProductDto[]; total: number; page: number; pages: number; }
 
@@ -97,7 +98,7 @@ export function ProductManager(): ReactNode {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [quickDrafts, setQuickDrafts] = useState<Record<string, QuickDraft>>({});
-  const [stockDrafts, setStockDrafts] = useState<Record<string, Record<string, string>>>({});
+  const [stockDrafts, setStockDrafts] = useState<Record<string, Record<string, StockDraft>>>({});
   const [modal, setModal] = useState<ModalState>(null);
   const [toast, setToast] = useState<ToastState>(null);
   const [bulkPriceOpen, setBulkPriceOpen] = useState(false);
@@ -107,6 +108,9 @@ export function ProductManager(): ReactNode {
   const categories = useAdminCategories();
   const products = useAdminProducts({ q: debouncedSearch || undefined, ...filters, category: filters.category || undefined, createdFrom: filters.createdFrom || undefined, updatedFrom: filters.updatedFrom || undefined, pickupAddress: filters.pickupAddress || undefined, page, limit: 50 });
   const patchProduct = usePatchProduct();
+  const updateProductStock = useUpdateProductStock();
+  const admin = useAdminMe();
+  const canEditStock = admin.data?.role === 'admin' || admin.data?.role === 'superadmin';
   const archiveProduct = useArchiveProduct();
   const duplicateProduct = useDuplicateProduct();
   const productItems = products.data?.items ?? [];
@@ -168,8 +172,18 @@ export function ProductManager(): ReactNode {
   };
 
   const updateStockDraft = (product: ProductDto, variant: ProductVariant, value: string): void => {
+    const variantId = variant._id ?? variant.id;
+    if (!variantId) return;
     const id = productId(product);
-    setStockDrafts((current) => ({ ...current, [id]: { ...(current[id] ?? {}), [variant.sku]: value } }));
+    setStockDrafts((current) => {
+      const initial = current[id]?.[variant.sku] ?? {
+        product: id,
+        variant: variantId,
+        expectedStock: variant.stock,
+        expectedRevision: variant.stockRevision ?? 0,
+      };
+      return { ...current, [id]: { ...current[id], [variant.sku]: { ...initial, value } } };
+    });
   };
 
   const resetStockDraft = (product: ProductDto): void => {
@@ -184,15 +198,15 @@ export function ProductManager(): ReactNode {
   const saveStockDraft = async (product: ProductDto): Promise<void> => {
     const id = productId(product);
     const draft = stockDrafts[id];
-    if (!draft) return;
-    const variants = (product.variants ?? []).map((variant) => {
-      const nextStock = draft[variant.sku] === undefined ? variant.stock : Number(draft[variant.sku]);
-      const error = validateStockValue(nextStock);
-      if (error) throw new Error(error);
-      return { ...variant, stock: nextStock };
-    });
+    if (!draft || !canEditStock || updateProductStock.isPending) return;
     try {
-      await patchProduct.mutateAsync({ id, patch: { variants } });
+      const changes = Object.entries(draft).map(([sku, { value, ...entry }]) => {
+        const stock = value.trim() ? Number(value) : Number.NaN;
+        const error = validateStockValue(stock);
+        if (error) throw new Error(`${sku} · ${error}`);
+        return { ...entry, stock };
+      });
+      await updateProductStock.mutateAsync(changes);
       resetStockDraft(product);
       showToast({ tone: 'success', message: 'Inventory saved.' });
     } catch (error) {
@@ -503,18 +517,18 @@ export function ProductManager(): ReactNode {
                     <p className="text-sm font-semibold text-text-primary">SKU Inventory</p>
                     <p className="mt-1 text-xs text-text-muted">{productInsight(product)}</p>
                   </div>
-                  {isStockDirty ? <div className="flex gap-2"><Button onClick={() => void saveStockDraft(product)} disabled={patchProduct.isPending}>Save Changes</Button><Button variant="secondary" onClick={() => resetStockDraft(product)}>Cancel</Button></div> : null}
+                  {isStockDirty && canEditStock ? <div className="flex gap-2"><Button onClick={() => void saveStockDraft(product)} disabled={updateProductStock.isPending}>Save Changes</Button><Button variant="secondary" onClick={() => resetStockDraft(product)} disabled={updateProductStock.isPending}>Cancel</Button></div> : null}
                 </div>
                 {(product.variants ?? []).length === 0 ? <div className="border border-warning/70 p-4 text-sm text-warning">No variants or SKUs found.</div> : <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
                   {(product.variants ?? []).map((variant) => {
-                    const value = stockDraft[variant.sku] ?? String(variant.stock);
+                    const value = stockDraft[variant.sku]?.value ?? String(variant.stock);
                     const numericValue = Number(value);
                     const isLow = numericValue > 0 && numericValue <= (variant.lowStockThreshold ?? product.lowStockThreshold ?? 10);
                     const isOut = numericValue === 0;
                     return <label key={variant._id ?? variant.sku} className="grid min-w-0 gap-1 text-[11px] uppercase tracking-[0.14em] text-text-muted">
                       <span className="flex min-w-0 items-center justify-between gap-2"><span className="shrink-0">{variant.size}</span><span className="min-w-0 flex-1 truncate text-right font-mono normal-case tracking-[0.02em]" title={variant.sku}>{variant.sku}</span></span>
                       <span className={cn('flex h-11 min-w-0 border bg-background-input transition focus-within:border-accent-gold', isLow && 'border-warning', isOut && 'border-danger', !isLow && !isOut && 'border-border', variant.enabled === false && 'opacity-50')}>
-                        <input value={value} disabled={variant.enabled === false} onChange={(event: ChangeEvent<HTMLInputElement>) => updateStockDraft(product, variant, event.target.value)} onKeyDown={(event) => handleStockKey(event, product)} inputMode="numeric" className="min-w-0 flex-1 bg-transparent px-3 font-mono text-sm normal-case text-text-primary outline-none disabled:cursor-not-allowed" />
+                        <input aria-label={`${COPY.products.availableStock} · ${variant.sku}`} value={value} readOnly={!canEditStock} disabled={updateProductStock.isPending} onChange={(event: ChangeEvent<HTMLInputElement>) => updateStockDraft(product, variant, event.target.value)} onKeyDown={(event) => handleStockKey(event, product)} inputMode="numeric" className="min-w-0 flex-1 bg-transparent px-3 font-mono text-sm normal-case text-text-primary outline-none disabled:cursor-not-allowed" />
                         <button type="button" aria-label={'View ' + variant.sku} onClick={() => setModal({ title: variant.sku, body: [product.title, variant.color, variant.size, variant.stock + ' in stock'].filter(Boolean).join(' · ') })} className="grid w-11 shrink-0 place-items-center border-l border-border text-accent-gold"><Eye size={15} /></button>
                       </span>
                     </label>;
